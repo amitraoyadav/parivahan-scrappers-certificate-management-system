@@ -56,6 +56,7 @@ interface AdminDashboardProps {
   onPreviewCertificate: (cert: CertificateRecord) => void;
   onOpenPublicVerify: (cert: CertificateRecord) => void;
   initialScrapRouteAuthorized?: boolean;
+  onScrapRouteAuthChange?: (authorized: boolean) => void;
   scrapRoutePinConfigured?: boolean;
   pdfBranding?: PdfBrandingOptions;
 }
@@ -66,6 +67,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSessionUpdated,
   onPreviewCertificate,
   initialScrapRouteAuthorized = false,
+  onScrapRouteAuthChange,
   scrapRoutePinConfigured = true,
   pdfBranding,
 }) => {
@@ -832,6 +834,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           }}
           onPreviewCertificate={onPreviewCertificate}
           initialScrapRouteAuthorized={initialScrapRouteAuthorized}
+          onScrapRouteAuthChange={onScrapRouteAuthChange}
           scrapRoutePinConfigured={scrapRoutePinConfigured}
           pdfBranding={pdfBranding}
         />

@@ -38,6 +38,7 @@ export default function App() {
   const [route, setRoute] = useState<RouteState>(parseRoute);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
+  const [scrapRouteAuthorized, setScrapRouteAuthorized] = useState(false);
   const [loadingAuth, setLoadingAuth] = useState(true);
 
   // Maker workspace state
@@ -64,9 +65,11 @@ export default function App() {
       const status = await api.getAuthStatus();
       setAuthStatus(status);
       setSession(status.session);
+      setScrapRouteAuthorized(Boolean(status.session && status.scrapRouteAuthorized));
     } catch {
       setAuthStatus(null);
       setSession(null);
+      setScrapRouteAuthorized(false);
     } finally {
       setLoadingAuth(false);
     }
@@ -142,6 +145,7 @@ export default function App() {
     setMemoryToken(null);
     setMemoryScrapRouteToken(null);
     setSession(null);
+    setScrapRouteAuthorized(false);
     setRecentCertificates([]);
     setHasLoadedRecent(false);
     setMakerSyncStatus('idle');
@@ -154,6 +158,7 @@ export default function App() {
   const handleLogout = async () => {
     await api.logout();
     setSession(null);
+    setScrapRouteAuthorized(false);
     setRecentCertificates([]);
     setHasLoadedRecent(false);
     setMakerSyncStatus('idle');
@@ -183,6 +188,8 @@ export default function App() {
     setUnlockBusy(true);
     try {
       const adminSession = await api.unlockMainAdmin(unlockPassword);
+      setMemoryScrapRouteToken(null);
+      setScrapRouteAuthorized(false);
       setSession(adminSession);
       setShowAdminUnlockModal(false);
       setUnlockPassword('');
@@ -225,6 +232,8 @@ export default function App() {
         initialNotice={sessionExpiredNotice}
         onAuthenticated={(newSession) => {
           setSessionExpiredNotice(null);
+          setMemoryScrapRouteToken(null);
+          setScrapRouteAuthorized(false);
           setSession(newSession);
         }}
         onBootstrapComplete={loadAuthStatus}
@@ -338,7 +347,8 @@ export default function App() {
               }}
               onPreviewCertificate={(cert) => setPreviewCert(cert)}
               onSessionExpired={handleSessionExpired}
-              initialScrapRouteAuthorized={authStatus.scrapRouteAuthorized}
+              initialScrapRouteAuthorized={scrapRouteAuthorized}
+              onScrapRouteAuthChange={setScrapRouteAuthorized}
               scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
               pdfBranding={{
                 customDomain: authStatus.publicDomain,
@@ -372,7 +382,8 @@ export default function App() {
             onSessionUpdated={(next) => setSession(next)}
             onPreviewCertificate={(cert) => setPreviewCert(cert)}
             onOpenPublicVerify={(cert) => navigateToVerify(cert.certificateNumber, cert.qrToken)}
-            initialScrapRouteAuthorized={authStatus.scrapRouteAuthorized}
+            initialScrapRouteAuthorized={scrapRouteAuthorized}
+            onScrapRouteAuthChange={setScrapRouteAuthorized}
             scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
             pdfBranding={{
               customDomain: authStatus.publicDomain,

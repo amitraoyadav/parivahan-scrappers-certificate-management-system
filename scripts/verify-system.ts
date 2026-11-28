@@ -555,7 +555,13 @@ async function runTests(): Promise<void> {
       '✓ 26. Permanent data protection (read-back verification, immutable v1 & append-only history, Maker archive-only, integrity-gated permanent delete, staging restore verification, owner JSON export & read-only integrity monitor) verified'
     );
 
-    console.log('\nALL 26 ISOLATED STAGING, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
+    // 27. Scrap Route PIN Verification Hardening, Env Parsing, Precedence & Full-Session Persistence
+    await runScrapRoutePinHardeningAndSessionPersistenceTests();
+    console.log(
+      '✓ 27. Scrap Route PIN env normalization (quotes/whitespace/BOM/escaped newlines), plaintext & scrypt support, SCRAP_ROUTE_PIN precedence, full-session persistence, unauthorized blocking & end-to-end issuance verified'
+    );
+
+    console.log('\nALL 27 ISOLATED STAGING, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -3090,6 +3096,335 @@ async function runDataProtectionIntegrityAndRecoveryTests(): Promise<void> {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    resetStoreForTesting();
+  }
+}
+
+async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<void> {
+  const crypto = await import('node:crypto');
+  const { resetStoreForTesting } = await import('../src/server/store.js');
+  const { clearAllAuthFailures } = await import('../src/server/rateLimit.js');
+  const { hashPassword } = await import('../src/server/crypto.js');
+  resetStoreForTesting();
+  clearAllAuthFailures();
+
+  const savedEnv: Record<string, string | undefined> = {
+    ADMIN_USERNAME: process.env.ADMIN_USERNAME,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+    MAIN_ADMIN_PASSWORD: process.env.MAIN_ADMIN_PASSWORD,
+    ADMIN_PROTECTED_PASSWORD: process.env.ADMIN_PROTECTED_PASSWORD,
+    SCRAP_ROUTE_PIN: process.env.SCRAP_ROUTE_PIN,
+    SCRAP_ROUTE_PIN_HASH: process.env.SCRAP_ROUTE_PIN_HASH,
+  };
+
+  delete process.env.ADMIN_USERNAME;
+  delete process.env.ADMIN_PASSWORD;
+  delete process.env.MAIN_ADMIN_PASSWORD;
+  delete process.env.ADMIN_PROTECTED_PASSWORD;
+  delete process.env.SCRAP_ROUTE_PIN;
+  delete process.env.SCRAP_ROUTE_PIN_HASH;
+
+  const makerPass = `SrPinMaker@${crypto.randomBytes(4).toString('hex')}`;
+  const adminPass = `SrPinAdmin@${crypto.randomBytes(4).toString('hex')}`;
+  const protPass = `SrPinProt@${crypto.randomBytes(4).toString('hex')}`;
+  // Dynamically generated runtime PIN (never hardcoded in application code)
+  const runtimeNumericPin = 1000 + crypto.randomInt(8999);
+  const runtimePinStr = String(runtimeNumericPin);
+
+  const capturedLogs: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    capturedLogs.push(args.map(String).join(' '));
+  };
+
+  const apiApp = createApiApp();
+  const srv = http.createServer(apiApp);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = srv.address();
+  if (!addr || typeof addr === 'string') throw new Error('Failed to bind Scrap Route PIN test server');
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  const reqJson = async (
+    path: string,
+    opts?: {
+      method?: string;
+      token?: string;
+      cookie?: string;
+      headers?: Record<string, string>;
+      body?: unknown;
+    }
+  ) => {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(opts?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts?.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+      ...(opts?.cookie ? { Cookie: opts.cookie } : {}),
+      ...(opts?.headers ?? {}),
+    };
+    const res = await fetch(`${origin}${path}`, {
+      method: opts?.method ?? 'GET',
+      headers,
+      body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await res.text();
+    return {
+      status: res.status,
+      headers: res.headers,
+      rawText: text,
+      json: text ? (JSON.parse(text) as Record<string, unknown>) : {},
+    };
+  };
+
+  try {
+    // Bootstrap credentials
+    const boot = await reqJson('/api/auth/bootstrap', {
+      method: 'POST',
+      body: {
+        makerUsername: 'user-pscrappers',
+        makerPassword: makerPass,
+        mainAdminPassword: adminPass,
+        protectedPassword: protPass,
+      },
+    });
+    assert.equal(boot.status, 201);
+
+    // Sign in Maker with Remember Me (30-day session)
+    const login = await reqJson('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'user-pscrappers', password: makerPass, rememberMe: true },
+    });
+    assert.equal(login.status, 200);
+    const makerToken = String(login.json.token);
+    const makerSession = login.json.session as { expiresAt: number };
+    const setCookies = login.headers.getSetCookie();
+    const sessionCookie = setCookies.find((c) => c.startsWith('ps_session='))?.split(';')[0] ?? '';
+    assert.ok(sessionCookie.startsWith('ps_session='), 'Maker login must set ps_session cookie');
+
+    // 1. Missing SCRAP_ROUTE_PIN -> /auth/status reports false with no-store & verify-pin returns 503 SCRAP_ROUTE_PIN_UNCONFIGURED
+    const statusMissing = await reqJson('/api/auth/status', { cookie: sessionCookie });
+    assert.equal(statusMissing.status, 200);
+    assert.equal(statusMissing.json.scrapRoutePinConfigured, false);
+    assert.ok(
+      String(statusMissing.headers.get('cache-control') || '').includes('no-store'),
+      '/api/auth/status must set Cache-Control: no-store'
+    );
+
+    const verifyMissing = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      cookie: sessionCookie,
+      body: { pin: runtimePinStr },
+    });
+    assert.equal(verifyMissing.status, 503);
+    assert.equal(verifyMissing.json.code, 'SCRAP_ROUTE_PIN_UNCONFIGURED');
+
+    // 2. Unauthorized direct requests to Scrap Route endpoints must be strictly rejected (403)
+    const directNext = await reqJson('/api/certificates/next-numbers?brand=scrap_route', {
+      cookie: sessionCookie,
+    });
+    assert.equal(directNext.status, 403);
+    assert.equal(directNext.json.code, 'SCRAP_ROUTE_PIN_REQUIRED');
+
+    const directCreate = await reqJson('/api/certificates', {
+      method: 'POST',
+      cookie: sessionCookie,
+      headers: { 'Idempotency-Key': 'sr_pin_unauth_1' },
+      body: {
+        brand: 'scrap_route',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Blocked Owner',
+        vehicleRegNumber: 'DL01SR0001',
+        make: 'Maruti Suzuki',
+        model: 'Alto',
+        manufactureYear: 2012,
+        chassisNumber: 'MA3EJKD1S00999001',
+        engineNumber: 'F8DN999001',
+      },
+    });
+    assert.equal(directCreate.status, 403);
+    assert.equal(directCreate.json.code, 'SCRAP_ROUTE_PIN_REQUIRED');
+
+    // 3. Configure SCRAP_ROUTE_PIN with BOM, quotes, whitespace & literal escaped \n AND set a stale different SCRAP_ROUTE_PIN_HASH
+    // SCRAP_ROUTE_PIN must strictly take precedence over SCRAP_ROUTE_PIN_HASH!
+    process.env.SCRAP_ROUTE_PIN = `\uFEFF  "${runtimePinStr}\\n"  `;
+    process.env.SCRAP_ROUTE_PIN_HASH = hashPassword('9999-stale-different-pin');
+
+    // Wrong PIN returns 401 SCRAP_ROUTE_PIN_INVALID without signing out Maker or logging the PIN
+    const wrongPin = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      cookie: sessionCookie,
+      body: { pin: '0000' },
+    });
+    assert.equal(wrongPin.status, 401);
+    assert.equal(wrongPin.json.code, 'SCRAP_ROUTE_PIN_INVALID');
+    assert.equal(
+      wrongPin.rawText.includes(runtimePinStr),
+      false,
+      'API error response must never expose configured PIN'
+    );
+
+    // Maker session must still be active after failed PIN attempt
+    const stillLoggedIn = await reqJson('/api/auth/status', { cookie: sessionCookie });
+    assert.equal(stillLoggedIn.status, 200);
+    assert.ok(stillLoggedIn.json.session, 'Failed Scrap Route PIN must never sign out the Maker');
+    assert.equal(stillLoggedIn.json.scrapRoutePinConfigured, true);
+    assert.equal(stillLoggedIn.json.scrapRouteAuthorized, false);
+
+    // 4. Correct PIN (sent as numeric JSON AND also tested with whitespace) succeeds & binds to full 30-day session lifetime
+    const verifyNumeric = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      cookie: sessionCookie,
+      body: { pin: runtimeNumericPin },
+    });
+    assert.equal(verifyNumeric.status, 200, `Expected 200 for normalized SCRAP_ROUTE_PIN, got ${verifyNumeric.status}: ${verifyNumeric.rawText}`);
+    assert.equal(verifyNumeric.json.authorized, true);
+    assert.ok(typeof verifyNumeric.json.message === 'string' && verifyNumeric.json.message.length > 10);
+    assert.equal(
+      verifyNumeric.json.expiresAt,
+      makerSession.expiresAt,
+      'Scrap Route authorization expiry must stay active for the full authenticated session lifetime'
+    );
+    const twentyNineDaysMs = 29 * 24 * 60 * 60 * 1000;
+    assert.ok(
+      Number(verifyNumeric.json.expiresAt) - Date.now() > twentyNineDaysMs,
+      'Remember Me session must NOT expire Scrap Route authorization after 2 hours'
+    );
+
+    // Verify ps_sr_auth cookie is set and /api/auth/status reflects scrapRouteAuthorized: true (even with ONLY ps_session cookie via server session store!)
+    const srCookies = verifyNumeric.headers.getSetCookie();
+    const srCookie = srCookies.find((c) => c.startsWith('ps_sr_auth='))?.split(';')[0] ?? '';
+    assert.ok(srCookie.startsWith('ps_sr_auth='), 'Verify PIN must set HttpOnly ps_sr_auth cookie');
+
+    const statusAfterUnlock = await reqJson('/api/auth/status', { cookie: sessionCookie });
+    assert.equal(statusAfterUnlock.status, 200);
+    assert.equal(
+      statusAfterUnlock.json.scrapRouteAuthorized,
+      true,
+      'Reloading /api/auth/status with valid session must remain unlocked without re-asking for PIN'
+    );
+
+    // 5. Switch freely between Parivahan & Scrap Route candidate numbers and certificate creation
+    const psNext = await reqJson('/api/certificates/next-numbers?brand=parivahan', {
+      cookie: sessionCookie,
+    });
+    assert.equal(psNext.status, 200);
+    assert.ok(String(psNext.json.certificateNumber).startsWith('PS/'));
+
+    const srNext = await reqJson('/api/certificates/next-numbers?brand=scrap_route', {
+      cookie: `${sessionCookie}; ${srCookie}`,
+    });
+    assert.equal(srNext.status, 200);
+    assert.ok(/^SR\/\d{2}\/R\d{7}$/.test(String(srNext.json.certificateNumber)));
+    assert.ok(/^SR-REG-\d{6}$/.test(String(srNext.json.scrappingRegNumber)));
+
+    // Create Scrap Route certificate using cookie-only session (matching browser behavior)
+    const srCreate = await reqJson('/api/certificates', {
+      method: 'POST',
+      cookie: `${sessionCookie}; ${srCookie}`,
+      headers: { 'Idempotency-Key': 'sr_pin_ok_1' },
+      body: {
+        brand: 'scrap_route',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Scrap Route Verified Owner',
+        vehicleRegNumber: 'HR26SR7788',
+        make: 'Hyundai',
+        model: 'i10',
+        manufactureYear: 2013,
+        chassisNumber: 'MALAN51BLDM778899',
+        engineNumber: 'G4HGDM778899',
+        certificateNumber: srNext.json.certificateNumber,
+        scrappingRegNumber: srNext.json.scrappingRegNumber,
+      },
+    });
+    assert.equal(srCreate.status, 201);
+    const srCert = srCreate.json.certificate as Record<string, unknown>;
+    assert.equal(srCert.brand, 'scrap_route');
+    assert.ok(/^SR\/\d{2}\/R\d{7}$/.test(String(srCert.certificateNumber)));
+    assert.ok(/^SR-REG-\d{6}$/.test(String(srCert.scrappingRegNumber)));
+
+    // Public QR + SHA-256 verification succeeds for Scrap Route certificate
+    const verifySr = await reqJson(
+      `/api/verify?certificateNumber=${encodeURIComponent(String(srCert.certificateNumber))}&token=${encodeURIComponent(String(srCert.qrToken))}`
+    );
+    assert.equal(verifySr.status, 200);
+    assert.equal(verifySr.json.verified, true);
+    assert.equal(verifySr.json.integrityMatch, true);
+    assert.equal(verifySr.json.brand, 'scrap_route');
+
+    // Parivahan certificate issuance continues working seamlessly with same session
+    const psCreate = await reqJson('/api/certificates', {
+      method: 'POST',
+      cookie: sessionCookie,
+      headers: { 'Idempotency-Key': 'ps_pin_ok_1' },
+      body: {
+        brand: 'parivahan',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Parivahan Unchanged Owner',
+        vehicleRegNumber: 'DL03PS5544',
+        make: 'Honda',
+        model: 'City',
+        manufactureYear: 2014,
+        chassisNumber: 'MAKGM2520EN554433',
+        engineNumber: 'L15A7554433',
+      },
+    });
+    assert.equal(psCreate.status, 201);
+    assert.ok(String((psCreate.json.certificate as Record<string, unknown>).certificateNumber).startsWith('PS/'));
+
+    // 6. Test scrypt$ hash mode in SCRAP_ROUTE_PIN + malformed scrypt$ error handling
+    process.env.SCRAP_ROUTE_PIN = 'scrypt$bad_salt$invalid';
+    const invalidHashRes = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      token: makerToken,
+      body: { pin: runtimePinStr },
+    });
+    assert.equal(invalidHashRes.status, 500);
+    assert.equal(invalidHashRes.json.code, 'SCRAP_ROUTE_PIN_INVALID_CONFIG');
+
+    process.env.SCRAP_ROUTE_PIN = hashPassword(runtimePinStr);
+    const scryptOk = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      token: makerToken,
+      body: { pin: `  ${runtimePinStr}  ` },
+    });
+    assert.equal(scryptOk.status, 200);
+    assert.equal(scryptOk.json.authorized, true);
+
+    // 7. Logout revokes Maker session and Scrap Route authorization
+    const logoutRes = await reqJson('/api/auth/logout', {
+      method: 'POST',
+      cookie: `${sessionCookie}; ${srCookie}`,
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const afterLogout = await reqJson('/api/certificates/next-numbers?brand=scrap_route', {
+      cookie: `${sessionCookie}; ${srCookie}`,
+    });
+    assert.equal(afterLogout.status, 401);
+
+    // 8. Main Core Admin unlock remains completely unaffected
+    const adminUnlock = await reqJson('/api/auth/admin-unlock', {
+      method: 'POST',
+      body: { password: adminPass },
+    });
+    assert.equal(adminUnlock.status, 200);
+
+    // 9. Verify no PIN value ever leaked to server diagnostic logs
+    assert.equal(
+      capturedLogs.some((line) => line.includes(runtimePinStr)),
+      false,
+      'Diagnostic logs must NEVER expose the configured or submitted Scrap Route PIN'
+    );
+  } finally {
+    console.warn = origWarn;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearAllAuthFailures();
     resetStoreForTesting();
   }
 }

@@ -158,16 +158,22 @@ export function signScrapRouteAuthToken(payload: {
   username: string;
   sessionVersion: number;
   ttlSeconds?: number;
+  expiresAt?: number;
 }): { token: string; expiresAt: number } {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const ttl = payload.ttlSeconds ?? 2 * 60 * 60; // 2 hours default
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const ttl = payload.ttlSeconds ?? 2 * 60 * 60; // 2 hours fallback default
+  const resolvedExpiresAt =
+    typeof payload.expiresAt === 'number' && Number.isFinite(payload.expiresAt) && payload.expiresAt > nowMs
+      ? payload.expiresAt
+      : (nowSec + ttl) * 1000;
   const data: ScrapRouteAuthPayload = {
     scope: 'scrap_route_issuance',
     sid: payload.sid,
     username: payload.username,
     sessionVersion: payload.sessionVersion,
     issuedAt: nowSec * 1000,
-    expiresAt: (nowSec + ttl) * 1000,
+    expiresAt: resolvedExpiresAt,
   };
   const bodyB64 = Buffer.from(JSON.stringify(data), 'utf8').toString('base64url');
   const sig = crypto

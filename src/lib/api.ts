@@ -190,19 +190,24 @@ export const api = {
 
   async verifyScrapRoutePin(
     pin: string
-  ): Promise<{ authorized: boolean; expiresAt: number }> {
+  ): Promise<{ authorized: boolean; expiresAt: number; message?: string }> {
     const data = await apiRequest<{
       authorized: boolean;
       expiresAt: number;
       scrapRouteToken?: string;
+      message?: string;
     }>('/api/auth/scrap-route/verify-pin', {
       method: 'POST',
-      body: JSON.stringify({ pin }),
+      body: JSON.stringify({ pin: pin.trim() }),
     });
     if (data.scrapRouteToken) {
       setMemoryScrapRouteToken(data.scrapRouteToken);
     }
-    return { authorized: data.authorized, expiresAt: data.expiresAt };
+    return {
+      authorized: data.authorized,
+      expiresAt: data.expiresAt,
+      message: data.message,
+    };
   },
 
   async lockScrapRoute(): Promise<{ authorized: boolean }> {

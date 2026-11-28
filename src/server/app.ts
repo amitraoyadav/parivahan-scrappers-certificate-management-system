@@ -124,7 +124,8 @@ type SystemDiagnosticCode =
   | 'FIRESTORE_READ_FAILURE'
   | 'CERTIFICATE_RESERVATION_FAILURE'
   | 'CERTIFICATE_SAVE_FAILURE'
-  | 'PDF_GENERATION_FAILURE';
+  | 'PDF_GENERATION_FAILURE'
+  | 'SCRAP_ROUTE_PIN_FAILURE';
 
 function sanitizeDiagnosticDetail(detail: string | undefined): string | undefined {
   if (!detail) return undefined;
@@ -300,30 +301,83 @@ function formatCooldownText(retryAfterSeconds: number): string {
   return `${Math.ceil(retryAfterSeconds / 60)} minute(s)`;
 }
 
-let cachedScrapRoutePin: { raw: string; hash: string } | null = null;
-
-function getConfiguredScrapRoutePinHash():
+type ConfiguredScrapRoutePin =
   | { configured: false }
-  | { configured: true; valid: false; reason: string }
-  | { configured: true; valid: true; hash: string } {
-  const raw =
-    normalizeEnvCredentialValue(process.env.SCRAP_ROUTE_PIN) ||
-    normalizeEnvCredentialValue(process.env.SCRAP_ROUTE_PIN_HASH);
-  if (!raw) {
-    cachedScrapRoutePin = null;
+  | {
+      configured: true;
+      valid: false;
+      source: 'SCRAP_ROUTE_PIN' | 'SCRAP_ROUTE_PIN_HASH';
+      reason: string;
+    }
+  | {
+      configured: true;
+      valid: true;
+      source: 'SCRAP_ROUTE_PIN' | 'SCRAP_ROUTE_PIN_HASH';
+      mode: 'plaintext';
+      value: string;
+    }
+  | {
+      configured: true;
+      valid: true;
+      source: 'SCRAP_ROUTE_PIN' | 'SCRAP_ROUTE_PIN_HASH';
+      mode: 'scrypt';
+      hash: string;
+    };
+
+function normalizeScrapRoutePinEnvValue(value: string | undefined): string {
+  if (!value) return '';
+  let cleaned = value
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  // Strip trailing literal escaped \r or \n sequences occasionally added by CLI/dashboard copy-paste
+  cleaned = cleaned.replace(/(?:\\r|\\n)+$/g, '').trim();
+  return cleaned;
+}
+
+function normalizeScrapRoutePinInput(raw: unknown): string {
+  const str =
+    typeof raw === 'string'
+      ? raw
+      : typeof raw === 'number' && Number.isFinite(raw)
+        ? String(raw)
+        : '';
+  return str
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .trim();
+}
+
+function getConfiguredScrapRoutePin(): ConfiguredScrapRoutePin {
+  const primaryPin = normalizeScrapRoutePinEnvValue(process.env.SCRAP_ROUTE_PIN);
+  const legacyHash = normalizeScrapRoutePinEnvValue(process.env.SCRAP_ROUTE_PIN_HASH);
+
+  const source: 'SCRAP_ROUTE_PIN' | 'SCRAP_ROUTE_PIN_HASH' | null = primaryPin
+    ? 'SCRAP_ROUTE_PIN'
+    : legacyHash
+      ? 'SCRAP_ROUTE_PIN_HASH'
+      : null;
+  const raw = primaryPin || legacyHash;
+
+  if (!source || !raw) {
     return { configured: false };
   }
+
   if (raw.startsWith('scrypt$')) {
     const check = validateScryptHashFormat(raw);
     if (!check.valid) {
-      return { configured: true, valid: false, reason: check.reason };
+      return { configured: true, valid: false, source, reason: check.reason };
     }
-    return { configured: true, valid: true, hash: raw };
+    return { configured: true, valid: true, source, mode: 'scrypt', hash: raw };
   }
-  if (!cachedScrapRoutePin || cachedScrapRoutePin.raw !== raw) {
-    cachedScrapRoutePin = { raw, hash: hashPassword(raw) };
-  }
-  return { configured: true, valid: true, hash: cachedScrapRoutePin.hash };
+
+  return { configured: true, valid: true, source, mode: 'plaintext', value: raw };
 }
 
 function setSessionCookie(res: Response, token: string, maxAgeMs: number): void {
@@ -943,9 +997,10 @@ export function createApiApp(): express.Express {
       publicDomain: settings.publicDomain,
       authorizedSignatory: settings.authorizedSignatory,
       signatoryDesignation: settings.signatoryDesignation,
-      scrapRoutePinConfigured: getConfiguredScrapRoutePinHash().configured,
+      scrapRoutePinConfigured: getConfiguredScrapRoutePin().configured,
       scrapRouteAuthorized: session ? isScrapRouteAuthorized(req, session) : false,
     };
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json(payload);
   });
 
@@ -1368,7 +1423,7 @@ export function createApiApp(): express.Express {
     res.json({ success: true });
   });
 
-  // Server-side Scrap Route Private PIN Verification (Salted Scrypt + Rate Limited)
+  // Server-side Scrap Route Private PIN Verification (Constant-Time Comparison + Rate Limited)
   router.post('/auth/scrap-route/verify-pin', requireAuth, async (req: AuthedRequest, res) => {
     const store = getStore();
     const session = req.session!;
@@ -1379,37 +1434,66 @@ export function createApiApp(): express.Express {
     if (!limit.allowed) {
       res.status(429).json({
         error: `Too many failed Scrap Route PIN attempts. Please wait ${formatCooldownText(limit.retryAfterSeconds)} before trying again.`,
+        code: 'SCRAP_ROUTE_PIN_RATE_LIMITED',
         retryAfterSeconds: limit.retryAfterSeconds,
       });
       return;
     }
 
-    const pinConfig = getConfiguredScrapRoutePinHash();
+    const pinConfig = getConfiguredScrapRoutePin();
     if (!pinConfig.configured) {
+      logSystemDiagnostic({
+        code: 'SCRAP_ROUTE_PIN_FAILURE',
+        route: req.originalUrl,
+        ip,
+        role: session.role,
+        detail: 'unconfigured_env_SCRAP_ROUTE_PIN',
+      });
       res.status(503).json({
-        error: 'Scrap Route PIN is not configured on this server. Set SCRAP_ROUTE_PIN in server environment variables.',
+        error: 'Scrap Route PIN is not configured on this server. Set SCRAP_ROUTE_PIN in server environment variables and redeploy.',
         code: 'SCRAP_ROUTE_PIN_UNCONFIGURED',
       });
       return;
     }
     if (!pinConfig.valid) {
+      logSystemDiagnostic({
+        code: 'SCRAP_ROUTE_PIN_FAILURE',
+        route: req.originalUrl,
+        ip,
+        role: session.role,
+        detail: `invalid_config:source=${pinConfig.source},reason=${pinConfig.reason}`,
+      });
       res.status(500).json({
-        error: 'Scrap Route PIN configuration format is invalid. Please contact your administrator.',
+        error: 'Scrap Route PIN configuration format is invalid. Please check SCRAP_ROUTE_PIN in server environment variables.',
         code: 'SCRAP_ROUTE_PIN_INVALID_CONFIG',
       });
       return;
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+    const pin = normalizeScrapRoutePinInput(body.pin);
     if (!pin) {
-      res.status(400).json({ error: 'Please enter the Scrap Route PIN.' });
+      res.status(400).json({
+        error: 'Please enter the Scrap Route PIN.',
+        code: 'SCRAP_ROUTE_PIN_EMPTY',
+      });
       return;
     }
 
-    const matches = verifyPassword(pin, pinConfig.hash);
+    const matches =
+      pinConfig.mode === 'scrypt'
+        ? verifyPassword(pin, pinConfig.hash)
+        : timingSafeStringEqual(pin, pinConfig.value);
+
     if (!matches) {
       const failState = recordAuthFailure(rateKey);
+      logSystemDiagnostic({
+        code: 'SCRAP_ROUTE_PIN_FAILURE',
+        route: req.originalUrl,
+        ip,
+        role: session.role,
+        detail: `mismatch:source=${pinConfig.source},mode=${pinConfig.mode}`,
+      });
       try {
         await store.addAuditLog({
           id: generateRecordId('aud'),
@@ -1427,16 +1511,23 @@ export function createApiApp(): express.Express {
         error: failState.locked
           ? `Scrap Route PIN verification paused for ${formatCooldownText(failState.retryAfterSeconds)} due to multiple failed attempts.`
           : `Invalid Scrap Route PIN. (${failState.remainingAttempts} attempt(s) remaining)`,
+        code: 'SCRAP_ROUTE_PIN_INVALID',
       });
       return;
     }
 
     clearAuthFailures(rateKey);
+
+    // Keep Scrap Route authorization active for the full remaining lifetime of the authenticated session
+    const sessionBoundExpiresAt =
+      typeof session.expiresAt === 'number' && session.expiresAt > Date.now()
+        ? session.expiresAt
+        : Date.now() + SCRAP_ROUTE_AUTH_TTL_SECONDS * 1000;
     const { token, expiresAt } = signScrapRouteAuthToken({
       sid: session.sid ?? '',
       username: session.username,
       sessionVersion: session.sessionVersion,
-      ttlSeconds: SCRAP_ROUTE_AUTH_TTL_SECONDS,
+      expiresAt: sessionBoundExpiresAt,
     });
 
     if (session.sid) {
@@ -1462,10 +1553,12 @@ export function createApiApp(): express.Express {
       // non-fatal
     }
 
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       authorized: true,
       expiresAt,
       scrapRouteToken: token,
+      message: 'Scrap Route PIN verified. Scrap Route certificate issuance is now unlocked for this session.',
     });
   });
 

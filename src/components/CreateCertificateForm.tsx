@@ -11,6 +11,7 @@ import {
   Lock,
   RefreshCw,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import type {
   CandidateNumbers,
@@ -37,6 +38,7 @@ interface CreateCertificateFormProps {
   onPreviewCertificate: (cert: CertificateRecord) => void;
   onSessionExpired?: () => void;
   initialScrapRouteAuthorized?: boolean;
+  onScrapRouteAuthChange?: (authorized: boolean) => void;
   scrapRoutePinConfigured?: boolean;
   pdfBranding?: PdfBrandingOptions;
 }
@@ -86,6 +88,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   onPreviewCertificate,
   onSessionExpired,
   initialScrapRouteAuthorized = false,
+  onScrapRouteAuthChange,
   scrapRoutePinConfigured = true,
   pdfBranding,
 }) => {
@@ -96,6 +99,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinSuccess, setPinSuccess] = useState<string | null>(null);
   const [lockingScrapRoute, setLockingScrapRoute] = useState(false);
 
   const [form, setForm] = useState<CreateCertificateInput>(createInitialForm);
@@ -123,9 +127,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const lastBlobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (initialScrapRouteAuthorized) {
-      setScrapRouteAuthorized(true);
-    }
+    setScrapRouteAuthorized(initialScrapRouteAuthorized);
   }, [initialScrapRouteAuthorized]);
 
   useEffect(() => {
@@ -161,6 +163,8 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           err.code === 'SCRAP_ROUTE_PIN_REQUIRED'
         ) {
           setScrapRouteAuthorized(false);
+          onScrapRouteAuthChange?.(false);
+          setPinSuccess(null);
           setCandidates(null);
           setPinError('Scrap Route PIN authorization expired. Please verify your PIN again.');
         } else {
@@ -174,7 +178,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         setLoadingCandidates(false);
       }
     },
-    [selectedBrand, scrapRouteAuthorized]
+    [selectedBrand, scrapRouteAuthorized, onScrapRouteAuthChange]
   );
 
   useEffect(() => {
@@ -199,24 +203,42 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const handleVerifyScrapRoutePin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (verifyingPin) return;
+    const trimmedPin = pinInput.trim();
+    if (!trimmedPin) {
+      setPinError('Please enter the Scrap Route PIN.');
+      return;
+    }
     setPinError(null);
+    setPinSuccess(null);
     setVerifyingPin(true);
     try {
-      const res = await api.verifyScrapRoutePin(pinInput);
+      const res = await api.verifyScrapRoutePin(trimmedPin);
       if (res.authorized) {
         setScrapRouteAuthorized(true);
+        onScrapRouteAuthChange?.(true);
         setPinInput('');
         setPinError(null);
+        setPinSuccess(
+          res.message ||
+            'Scrap Route PIN verified. Scrap Route certificate issuance is now unlocked for this session.'
+        );
+      } else {
+        setPinError('Scrap Route PIN verification did not succeed. Please try again.');
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        (err.code === 'SESSION_COOKIE_MISSING' ||
+          err.code === 'SESSION_VALIDATION_FAILED' ||
+          err.code === 'SESSION_VERSION_MISMATCH')
+      ) {
+        setSessionExpired(true);
+        setPinError('Your Maker session has expired. Please sign in again.');
+      } else if (err instanceof ApiError) {
         setPinError(err.message);
       } else {
-        setPinError(
-          err instanceof ApiError
-            ? err.message
-            : 'Unable to verify Scrap Route PIN. Please try again.'
-        );
+        setPinError('Unable to verify Scrap Route PIN. Please try again.');
       }
     } finally {
       setVerifyingPin(false);
@@ -232,9 +254,11 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
       // ignore network error and lock client UI regardless
     } finally {
       setScrapRouteAuthorized(false);
+      onScrapRouteAuthChange?.(false);
       setCandidates(null);
       setPinInput('');
       setPinError(null);
+      setPinSuccess(null);
       setLockingScrapRoute(false);
     }
   };
@@ -353,6 +377,8 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         err.code === 'SCRAP_ROUTE_PIN_REQUIRED'
       ) {
         setScrapRouteAuthorized(false);
+        onScrapRouteAuthChange?.(false);
+        setPinSuccess(null);
         setCandidates(null);
         setPinError('Scrap Route PIN verification is required before issuing Scrap Route certificates.');
       } else {
@@ -512,6 +538,27 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           </div>
         )}
       </div>
+
+      {/* Scrap Route PIN Verified Confirmation Banner */}
+      {isScrapRoute && scrapRouteAuthorized && pinSuccess && (
+        <div
+          role="status"
+          className="mt-6 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 text-sm flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" />
+            <span className="font-medium">{pinSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPinSuccess(null)}
+            className="p-1 rounded-md text-emerald-700 hover:bg-emerald-100 cursor-pointer shrink-0"
+            aria-label="Dismiss Scrap Route unlock confirmation"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Confirmed Issuance Banner with Automatic PDF Status & Fallbacks */}
       {lastIssued && (
