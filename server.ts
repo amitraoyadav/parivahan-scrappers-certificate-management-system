@@ -6,7 +6,31 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './src/server/app.js';
 
-const PORT = Number(process.env.PORT) || 3000;
+function readCliFlag(flagNames: string[]): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    for (const name of flagNames) {
+      if (arg === name && i + 1 < args.length) {
+        return args[i + 1];
+      }
+      if (arg.startsWith(`${name}=`)) {
+        return arg.slice(name.length + 1);
+      }
+    }
+  }
+  return undefined;
+}
+
+const cliPort = Number(readCliFlag(['--port', '-p']));
+const envPort = Number(process.env.PORT);
+const PORT =
+  Number.isInteger(cliPort) && cliPort > 0
+    ? cliPort
+    : Number.isInteger(envPort) && envPort > 0
+      ? envPort
+      : 3000;
+const HOST = readCliFlag(['--host']) || process.env.HOST || '0.0.0.0';
 const isProd = process.env.NODE_ENV === 'production';
 
 // Clean zero-WebSocket /@vite/client implementation used ONLY when DISABLE_HMR=true
@@ -65,6 +89,7 @@ async function startServer(): Promise<void> {
   const app = createApiApp();
   const httpServer = http.createServer(app);
   const rootDir = process.cwd();
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
 
   if (!isProd) {
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -77,15 +102,16 @@ async function startServer(): Promise<void> {
       });
     }
 
-    const vite = await createViteServer({
+    viteServer = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : undefined,
         watch: hmrDisabled ? null : undefined,
       },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const distDir = path.resolve(rootDir, 'dist');
     app.use(express.static(distDir, { index: false }));
@@ -99,9 +125,23 @@ async function startServer(): Promise<void> {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Parivahan Scrappers server listening on http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`Parivahan Scrappers server listening on http://${HOST}:${PORT}`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      if (viteServer) {
+        void viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {
