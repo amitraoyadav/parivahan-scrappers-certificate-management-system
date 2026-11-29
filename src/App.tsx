@@ -350,6 +350,7 @@ export default function App() {
               initialScrapRouteAuthorized={scrapRouteAuthorized}
               onScrapRouteAuthChange={setScrapRouteAuthorized}
               scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
+              scrapRoutePinStatus={authStatus.scrapRoutePinStatus}
               pdfBranding={{
                 customDomain: authStatus.publicDomain,
                 authorizedSignatory: authStatus.authorizedSignatory,
@@ -385,6 +386,7 @@ export default function App() {
             initialScrapRouteAuthorized={scrapRouteAuthorized}
             onScrapRouteAuthChange={setScrapRouteAuthorized}
             scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
+            scrapRoutePinStatus={authStatus.scrapRoutePinStatus}
             pdfBranding={{
               customDomain: authStatus.publicDomain,
               authorizedSignatory: authStatus.authorizedSignatory,

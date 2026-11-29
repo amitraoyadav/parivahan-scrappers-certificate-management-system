@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdminConfigHealth,
   AuditLogEntry,
   BackupDryRunResult,
   BackupSnapshot,
@@ -58,6 +59,7 @@ interface AdminDashboardProps {
   initialScrapRouteAuthorized?: boolean;
   onScrapRouteAuthChange?: (authorized: boolean) => void;
   scrapRoutePinConfigured?: boolean;
+  scrapRoutePinStatus?: 'configured' | 'missing' | 'invalid_format';
   pdfBranding?: PdfBrandingOptions;
 }
 
@@ -69,6 +71,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   initialScrapRouteAuthorized = false,
   onScrapRouteAuthChange,
   scrapRoutePinConfigured = true,
+  scrapRoutePinStatus,
   pdfBranding,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('registry');
@@ -78,6 +81,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'CANCELLED' | 'SOFT_DELETED'>('ALL');
+  const [registryPage, setRegistryPage] = useState(1);
+  const REGISTRY_PAGE_SIZE = 25;
   const [loadingRegistry, setLoadingRegistry] = useState(true);
   const [hasLoadedRegistry, setHasLoadedRegistry] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
@@ -137,6 +142,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     recentErrors: SystemErrorLog[];
     driveLogs: DriveSyncLog[];
   } | null>(null);
+  const [configHealth, setConfigHealth] = useState<AdminConfigHealth | null>(null);
 
   // Password Rotation
   const [currentMainPassword, setCurrentMainPassword] = useState('');
@@ -214,9 +220,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const loadSettingsAndHealth = useCallback(async () => {
     try {
-      const [settingsRes, healthRes] = await Promise.all([
+      const [settingsRes, healthRes, configHealthRes] = await Promise.all([
         api.getSettings(),
         api.getAdminHealth(),
+        api.getAdminConfigHealth(),
       ]);
       setSettings(settingsRes.settings);
       setEnvManagedCreds(settingsRes.envManagedCredentials);
@@ -224,6 +231,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setActiveMakerUsername(settingsRes.makerUsername);
       setDriveEnvConfigured(settingsRes.driveEnvConfigured);
       setHealthInfo(healthRes);
+      setConfigHealth(configHealthRes);
     } catch {
       // preserve previously loaded settings/health
     }
@@ -595,7 +603,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setRegistryPage(1);
+                  }}
                   placeholder="Search cert no., reg no., owner, vehicle, chassis..."
                   className="w-full pl-10 pr-4 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#059669]"
                 />
@@ -606,7 +617,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <button
                     key={st}
                     type="button"
-                    onClick={() => setStatusFilter(st)}
+                    onClick={() => {
+                      setStatusFilter(st);
+                      setRegistryPage(1);
+                    }}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       statusFilter === st
                         ? 'bg-white text-[#0B1F3A] shadow-sm'
@@ -664,7 +678,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {certificates.map((cert) => {
+                    {certificates
+                      .slice(
+                        (Math.min(
+                          registryPage,
+                          Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE))
+                        ) -
+                          1) *
+                          REGISTRY_PAGE_SIZE,
+                        Math.min(
+                          registryPage,
+                          Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE))
+                        ) * REGISTRY_PAGE_SIZE
+                      )
+                      .map((cert) => {
                       const isSr = getCertificateBrand(cert) === 'scrap_route';
                       return (
                       <tr key={cert.id} className="hover:bg-slate-50/70">
@@ -735,8 +762,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void downloadCertificatePdf(cert, pdfBranding)}
-                              title="Download Official PDF"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.getCertificateById(cert.id);
+                                  await downloadCertificatePdf(res.certificate, pdfBranding);
+                                } catch {
+                                  await downloadCertificatePdf(cert, pdfBranding);
+                                }
+                              }}
+                              title="Download Official PDF from Authoritative Firestore Record"
                               className="p-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-[#0B1F3A] cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -818,6 +852,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     })}
                   </tbody>
                 </table>
+                {/* Pagination Footer */}
+                {(() => {
+                  const totalPages = Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE));
+                  const safePage = Math.min(registryPage, totalPages);
+                  const startIdx = (safePage - 1) * REGISTRY_PAGE_SIZE + 1;
+                  const endIdx = Math.min(safePage * REGISTRY_PAGE_SIZE, certificates.length);
+                  return (
+                    <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+                      <span className="font-mono tabular-nums">
+                        Showing {startIdx}–{endIdx} of {certificates.length} certificate(s)
+                      </span>
+                      {totalPages > 1 && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={safePage <= 1}
+                            onClick={() => setRegistryPage((p) => Math.max(1, p - 1))}
+                            className="px-3 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                          >
+                            Previous
+                          </button>
+                          <span className="font-mono font-semibold text-[#0B1F3A] tabular-nums">
+                            Page {safePage} / {totalPages}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={safePage >= totalPages}
+                            onClick={() => setRegistryPage((p) => Math.min(totalPages, p + 1))}
+                            className="px-3 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -836,12 +907,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           initialScrapRouteAuthorized={initialScrapRouteAuthorized}
           onScrapRouteAuthChange={onScrapRouteAuthChange}
           scrapRoutePinConfigured={scrapRoutePinConfigured}
+          scrapRoutePinStatus={scrapRoutePinStatus}
           pdfBranding={pdfBranding}
         />
       )}
 
       {/* ==================================================================== */}
-      {/* TAB 2B: DATABASE INTEGRITY & BACKUP MONITOR (READ-ONLY) */}
+      {/* TAB 2B: PERMANENT CERTIFICATE DATABASE HEALTH (READ-ONLY) */}
       {/* ==================================================================== */}
       {activeTab === 'integrity' && (
         <div className="space-y-6">
@@ -850,12 +922,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-[#059669]" />
                 <h2 className="font-display font-bold text-base text-[#0B1F3A] tracking-tight">
-                  DATABASE INTEGRITY &amp; BACKUP MONITOR
+                  PERMANENT CERTIFICATE DATABASE HEALTH
                 </h2>
               </div>
               <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
                 Strictly read-only diagnostic monitor for Main Core Admin. Audits SHA-256 canonical
-                hashes, brand prefixes, reserved number pools, version histories, and backup health
+                hashes, brand prefixes, unique vehicle registration numbers, reserved number pools,
+                customer-to-certificate links, version histories, audit logs, and backup health
                 without automatically modifying, repairing, or deleting any database record.
               </p>
             </div>
@@ -905,7 +978,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {/* 11 Required Metrics Grid */}
+              {/* All 13 Required Permanent Database Health Metrics */}
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-xs text-slate-500">Total Parivahan Certificates</p>
@@ -932,21 +1005,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Total Cancelled Certificates</p>
+                  <p className="font-mono text-2xl font-bold text-amber-800 mt-1 tabular-nums">
+                    {integrityReport.counts.cancelledCertificates}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Total Unique Registration Numbers</p>
+                  <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
+                    {integrityReport.counts.uniqueVehicleRegNumbers}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-xs text-slate-500">Total Reserved Certificate Numbers</p>
                   <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
                     {integrityReport.counts.reservedCertNumbers}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Total Failed Issuance Attempts</p>
-                  <p className="font-mono text-2xl font-bold text-amber-700 mt-1 tabular-nums">
-                    {integrityReport.counts.failedIssuanceAttempts}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Total Modified Certificates</p>
-                  <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
-                    {integrityReport.counts.modifiedCertificates}
                   </p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -962,6 +1035,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Total Duplicate Warnings</p>
+                  <p
+                    className={`font-mono text-2xl font-bold mt-1 tabular-nums ${
+                      integrityReport.counts.duplicateWarnings === 0
+                        ? 'text-[#059669]'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {integrityReport.counts.duplicateWarnings}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Total Modified Records</p>
+                  <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
+                    {integrityReport.counts.modifiedCertificates}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Last Successful Database Sync</p>
+                  <p className="font-mono text-xs font-semibold text-[#0B1F3A] mt-1.5">
+                    {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Pending'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Status: {syncStatus.toUpperCase()}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-xs text-slate-500">Last Successful Backup</p>
                   <p className="font-mono text-xs font-semibold text-[#0B1F3A] mt-1.5">
                     {integrityReport.backupHealth.lastSuccessfulBackupAt
@@ -972,28 +1072,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {integrityReport.backupHealth.totalBackups} verified snapshot(s)
                   </p>
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4">
-                  <p className="text-xs text-slate-500">Last Successful Synchronization</p>
-                  <p className="font-mono text-xs font-semibold text-[#0B1F3A] mt-1.5">
-                    {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Pending'}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Status: {syncStatus.toUpperCase()}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-4 md:col-span-2">
-                  <p className="text-xs text-slate-500">Last Integrity Audit</p>
-                  <p className="font-mono text-xs font-semibold text-[#0B1F3A] mt-1.5">
-                    {new Date(integrityReport.lastIntegrityAuditAt).toLocaleString()}
-                  </p>
-                  <p className="text-[11px] mt-0.5 font-semibold text-slate-600">
-                    Overall Status:{' '}
-                    <span className={integrityReport.healthy ? 'text-[#059669]' : 'text-red-700'}>
-                      {integrityReport.healthy
-                        ? 'HEALTHY — ZERO CRITICAL DISCREPANCIES'
-                        : 'ATTENTION REQUIRED — DISCREPANCIES DETECTED'}
-                    </span>
-                  </p>
+                <div className="bg-white border border-slate-200 rounded-xl p-4 md:col-span-2 lg:col-span-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs text-slate-500">Last Integrity Audit</p>
+                      <p className="font-mono text-xs font-semibold text-[#0B1F3A] mt-1">
+                        {new Date(integrityReport.lastIntegrityAuditAt).toLocaleString()} · Failed
+                        Issuance Attempts: {integrityReport.counts.failedIssuanceAttempts}
+                      </p>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-600">
+                      Overall Status:{' '}
+                      <span className={integrityReport.healthy ? 'text-[#059669]' : 'text-red-700'}>
+                        {integrityReport.healthy
+                          ? 'HEALTHY — ZERO CRITICAL DISCREPANCIES'
+                          : 'ATTENTION REQUIRED — DISCREPANCIES DETECTED'}
+                      </span>
+                    </p>
+                  </div>
                 </div>
               </div>
 
@@ -1343,6 +1439,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
               </div>
+
+              {stagingResult.comparisonWithLive && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs">
+                  <div className="font-semibold text-[#0B1F3A]">
+                    6-Dimension Staging vs Live Registry Comparison
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">1. Document Counts</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.documentCountsMatch
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.documentCountsMatch ? 'MATCH' : 'DIFF'} (
+                        {stagingResult.comparisonWithLive.stagingDocumentCount} staging /{' '}
+                        {stagingResult.comparisonWithLive.liveDocumentCount} live)
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">2. Certificate Numbers</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.certificateNumbersMatch
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.certificateNumbersMatch
+                          ? 'EXACT MATCH'
+                          : `${stagingResult.comparisonWithLive.missingCertificateNumbersInStaging} missing / ${stagingResult.comparisonWithLive.extraCertificateNumbersInStaging} extra`}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">3. Vehicle Reg Numbers</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.registrationNumbersMatch
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.registrationNumbersMatch
+                          ? `EXACT MATCH (${stagingResult.stagingUniqueVehicleRegCount})`
+                          : `${stagingResult.comparisonWithLive.stagingUniqueRegistrationCount} staging / ${stagingResult.comparisonWithLive.liveUniqueRegistrationCount} live`}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">4. Brand Identities</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.brandIdentitiesMatch
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.brandIdentitiesMatch
+                          ? 'ALL MATCH'
+                          : `${stagingResult.comparisonWithLive.brandIdentityMismatches} mismatch(es)`}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">5. Integrity Hashes</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.integrityHashesMatch
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.integrityHashesMatch
+                          ? 'ALL MATCH'
+                          : `${stagingResult.comparisonWithLive.integrityHashMismatches} diverged`}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                      <div className="text-slate-500">6. Historical Versions</div>
+                      <div
+                        className={`font-mono font-semibold mt-0.5 ${
+                          stagingResult.comparisonWithLive.historicalVersionsMatch
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {stagingResult.comparisonWithLive.historicalVersionsMatch
+                          ? `MATCH (${stagingResult.stagingHistoricalVersionCount})`
+                          : `${stagingResult.comparisonWithLive.stagingHistoricalVersionCount} staging / ${stagingResult.comparisonWithLive.liveHistoricalVersionCount} live`}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {stagingResult.warnings.length > 0 && (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
@@ -1723,6 +1913,155 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* Right Column: Platform Health & Error Logs */}
           <div className="lg:col-span-5 space-y-6">
+            {/* Owner-Only, Secret-Free Configuration Health Check */}
+            <div className="bg-white border border-slate-200 rounded-xl p-6">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#059669]" />
+                  <h2 className="font-display font-bold text-base text-[#0B1F3A]">
+                    Configuration Health Check
+                  </h2>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  Owner-Only &middot; Secret-Free
+                </span>
+              </div>
+
+              {configHealth ? (
+                <dl className="space-y-3 text-xs">
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Main Core Admin Source</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.mainAdminCredentialSource.status === 'configured'
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {configHealth.mainAdminCredentialSource.status.toUpperCase()}
+                      </span>
+                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                        {configHealth.mainAdminCredentialSource.authoritativeSource ===
+                        'firestore_admins_primary_credentials'
+                          ? 'Firestore admins/primary_credentials'
+                          : configHealth.mainAdminCredentialSource.authoritativeSource}
+                      </div>
+                      {configHealth.mainAdminCredentialSource.staleEnvVarsIgnored && (
+                        <div className="text-[11px] text-amber-700 mt-0.5">
+                          Vercel MAIN_ADMIN_PASSWORD / ADMIN_PROTECTED_PASSWORD env var ignored
+                          (Firestore is authoritative)
+                        </div>
+                      )}
+                    </dd>
+                  </div>
+
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Main Core Admin Hash Format</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.mainAdminHashFormat.status === 'valid'
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {configHealth.mainAdminHashFormat.status.toUpperCase()}
+                      </span>
+                      {configHealth.mainAdminHashFormat.reason && (
+                        <div className="text-[11px] text-red-700 font-mono mt-0.5">
+                          {configHealth.mainAdminHashFormat.reason}
+                        </div>
+                      )}
+                    </dd>
+                  </div>
+
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Protected Action Hash Format</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.protectedActionHashFormat.status === 'valid'
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {configHealth.protectedActionHashFormat.status.toUpperCase()}
+                      </span>
+                    </dd>
+                  </div>
+
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Scrap Route PIN Config</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.scrapRoutePin.status === 'configured'
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {configHealth.scrapRoutePin.status.toUpperCase()}
+                      </span>
+                      {configHealth.scrapRoutePin.sourceEnvVar && (
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                          {configHealth.scrapRoutePin.sourceEnvVar} ({configHealth.scrapRoutePin.mode})
+                        </div>
+                      )}
+                      {configHealth.scrapRoutePin.status === 'missing' && (
+                        <div className="text-[11px] text-amber-700 mt-0.5">
+                          Set SCRAP_ROUTE_PIN in Vercel Production Env Vars &amp; redeploy
+                        </div>
+                      )}
+                    </dd>
+                  </div>
+
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Session Signing Secret</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.sessionSigningSecret.status === 'configured'
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {configHealth.sessionSigningSecret.status.toUpperCase()}
+                      </span>
+                      {configHealth.sessionSigningSecret.activeFallback !== 'none' && (
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                          Fallback: {configHealth.sessionSigningSecret.activeFallback}
+                        </div>
+                      )}
+                    </dd>
+                  </div>
+
+                  <div className="flex items-start justify-between py-2 gap-4">
+                    <dt className="text-slate-600">Firebase Connection</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.firebaseConnection.status === 'connected'
+                            ? 'text-[#059669]'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {configHealth.firebaseConnection.status.toUpperCase()}
+                      </span>
+                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                        {configHealth.firebaseConnection.storageMode}
+                        {configHealth.firebaseConnection.projectId
+                          ? ` (${configHealth.firebaseConnection.projectId})`
+                          : ''}
+                      </div>
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="text-xs text-slate-500">Loading configuration health status...</p>
+              )}
+            </div>
+
             <div className="bg-white border border-slate-200 rounded-xl p-6">
               <div className="flex items-center gap-2 mb-4">
                 <Activity className="w-4 h-4 text-[#059669]" />
@@ -1945,14 +2284,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <p className="text-slate-700">
                             <span className="font-semibold">Reason:</span> {snap.reason}
                           </p>
-                          {snap.changedFields && snap.changedFields.length > 0 && (
+                          {snap.fieldDiffs && snap.fieldDiffs.length > 0 ? (
+                            <div className="mt-1.5 rounded-md border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                              <div className="font-semibold text-slate-700">Field-Level Changes:</div>
+                              {snap.fieldDiffs.map((diff, dIdx) => (
+                                <div key={`${diff.field}_${dIdx}`} className="font-mono text-[11px] text-slate-700">
+                                  <span className="font-semibold text-[#0B1F3A]">{diff.field}:</span>{' '}
+                                  <span className="text-red-700 line-through">
+                                    {diff.oldValue || '(empty)'}
+                                  </span>{' '}
+                                  &rarr;{' '}
+                                  <span className="text-[#059669] font-semibold">
+                                    {diff.newValue || '(empty)'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : snap.changedFields && snap.changedFields.length > 0 ? (
                             <p className="text-slate-700">
                               <span className="font-semibold">Changed Fields:</span>{' '}
                               <span className="font-mono text-[#0B1F3A]">
                                 {snap.changedFields.join(', ')}
                               </span>
                             </p>
-                          )}
+                          ) : null}
                           <div className="font-mono text-[11px] text-slate-500 break-all">
                             Prev Hash: {snap.previousCanonicalHash}
                             {snap.newCanonicalHash ? ` → New Hash: ${snap.newCanonicalHash}` : ''}

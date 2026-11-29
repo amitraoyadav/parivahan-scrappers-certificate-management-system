@@ -23,14 +23,25 @@ async function main(): Promise<void> {
   }
   console.log('✓ firestore.rules zero-trust client lock verified (`allow read, write: if false;`).');
 
-  // 2. Check Firestore environment configuration (without ever printing secret values)
+  // 2. Check environment configuration (strictly secret-free presence check)
   const hasProject = Boolean(process.env.FIREBASE_PROJECT_ID?.trim());
   const hasEmail = Boolean(process.env.FIREBASE_CLIENT_EMAIL?.trim());
   const hasKey = Boolean(process.env.FIREBASE_PRIVATE_KEY?.trim());
+  const hasSessionSecret = Boolean(process.env.ADMIN_SESSION_SECRET?.trim());
+  const hasScrapRoutePin = Boolean(process.env.SCRAP_ROUTE_PIN?.trim());
+  const hasCronSecret = Boolean(process.env.CRON_SECRET?.trim());
+
+  console.log('\n=== SECRET-FREE ENVIRONMENT INVENTORY ===');
+  console.log(`FIREBASE_PROJECT_ID:        ${hasProject ? 'CONFIGURED' : 'MISSING'}`);
+  console.log(`FIREBASE_CLIENT_EMAIL:      ${hasEmail ? 'CONFIGURED' : 'MISSING'}`);
+  console.log(`FIREBASE_PRIVATE_KEY:       ${hasKey ? 'CONFIGURED' : 'MISSING'}`);
+  console.log(`ADMIN_SESSION_SECRET:       ${hasSessionSecret ? 'CONFIGURED' : 'MISSING'}`);
+  console.log(`SCRAP_ROUTE_PIN:            ${hasScrapRoutePin ? 'CONFIGURED' : 'MISSING'}`);
+  console.log(`CRON_SECRET:                ${hasCronSecret ? 'CONFIGURED' : 'MISSING'}`);
 
   if (!hasProject || !hasEmail || !hasKey) {
     console.log(
-      'ℹ Firestore production credentials are not configured in this shell environment (FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY).'
+      '\nℹ Firestore production credentials are not configured in this shell environment (FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY).'
     );
     console.log(
       '  No database was modified. Run `npm run audit:db -- --require-firestore` with production env vars loaded to audit live Firestore counts and integrity.'
@@ -61,10 +72,12 @@ async function main(): Promise<void> {
   console.log(`  - Active:                 ${report.counts.activeCertificates}`);
   console.log(`  - Archived (Soft-Del):    ${report.counts.archivedCertificates}`);
   console.log(`  - Cancelled:              ${report.counts.cancelledCertificates}`);
+  console.log(`Unique Vehicle Reg Numbers: ${report.counts.uniqueVehicleRegNumbers}`);
   console.log(`Reserved Cert / Reg Pools:  ${report.counts.reservedCertNumbers} / ${report.counts.reservedRegNumbers}`);
   console.log(`Modified Certificates:      ${report.counts.modifiedCertificates}`);
   console.log(`Failed Issuance Attempts:   ${report.counts.failedIssuanceAttempts}`);
   console.log(`Integrity Mismatches:       ${report.counts.integrityMismatches}`);
+  console.log(`Duplicate Warnings:         ${report.counts.duplicateWarnings}`);
   console.log(`Missing/Failed Drive PDFs:  ${report.counts.missingDrivePdfs}`);
   console.log(`Verified Backups Total:     ${report.backupHealth.totalBackups}`);
   console.log(`Last Successful Backup:     ${report.backupHealth.lastSuccessfulBackupAt ?? 'None'}`);

@@ -60,8 +60,9 @@ export async function syncCertificateToDriveInBackground(
   const attemptedAt = new Date().toISOString();
   try {
     const token = await getDriveAccessToken(clientEmail, privateKey);
+    const safeCertNo = cert.certificateNumber.replace(/\//g, '_');
     const metadata = {
-      name: `${cert.certificateNumber.replace(/\//g, '_')}_v${cert.version}.json`,
+      name: `${cert.id}_v${cert.version}_${safeCertNo}.json`,
       parents: [folderId],
       mimeType: 'application/json',
     };
@@ -95,8 +96,12 @@ export async function syncCertificateToDriveInBackground(
     }
 
     const uploaded = (await uploadRes.json()) as { id: string };
+    const updatedPdfVersions = (cert.pdfVersions ?? []).map((pv) =>
+      pv.version === cert.version ? { ...pv, driveFileId: uploaded.id } : pv
+    );
     const updatedCert: CertificateRecord = {
       ...cert,
+      ...(updatedPdfVersions.length > 0 ? { pdfVersions: updatedPdfVersions } : {}),
       driveSyncStatus: 'SYNCED',
       driveFileId: uploaded.id,
       driveSyncedAt: attemptedAt,

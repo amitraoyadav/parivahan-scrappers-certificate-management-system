@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   Lock,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -18,6 +20,7 @@ import type {
   CertificateBrand,
   CertificateRecord,
   CreateCertificateInput,
+  DuplicateRegistrationMatch,
   IdProofType,
 } from '../shared/types';
 import {
@@ -40,6 +43,7 @@ interface CreateCertificateFormProps {
   initialScrapRouteAuthorized?: boolean;
   onScrapRouteAuthChange?: (authorized: boolean) => void;
   scrapRoutePinConfigured?: boolean;
+  scrapRoutePinStatus?: 'configured' | 'missing' | 'invalid_format';
   pdfBranding?: PdfBrandingOptions;
 }
 
@@ -90,6 +94,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   initialScrapRouteAuthorized = false,
   onScrapRouteAuthChange,
   scrapRoutePinConfigured = true,
+  scrapRoutePinStatus,
   pdfBranding,
 }) => {
   const [selectedBrand, setSelectedBrand] = useState<CertificateBrand>('parivahan');
@@ -99,6 +104,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const [pinInput, setPinInput] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinErrorCode, setPinErrorCode] = useState<string | null>(null);
   const [pinSuccess, setPinSuccess] = useState<string | null>(null);
   const [lockingScrapRoute, setLockingScrapRoute] = useState(false);
 
@@ -111,6 +117,12 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const [sessionExpired, setSessionExpired] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [duplicateMatch, setDuplicateMatch] = useState<DuplicateRegistrationMatch | null>(null);
+  const [checkingReg, setCheckingReg] = useState(false);
+  const [showOverridePanel, setShowOverridePanel] = useState(false);
+  const [overrideOwnerPassword, setOverrideOwnerPassword] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideAckCertNo, setOverrideAckCertNo] = useState('');
   const [lastIssued, setLastIssued] = useState<{
     certificate: CertificateRecord;
     persistenceMs: number;
@@ -195,6 +207,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
     setSelectedBrand(brand);
     setError(null);
     setPinError(null);
+    setPinErrorCode(null);
     setCandidateError(null);
     setCandidates(null);
     idempotencyKeyRef.current = createIdempotencyKey();
@@ -206,9 +219,11 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
     const trimmedPin = pinInput.trim();
     if (!trimmedPin) {
       setPinError('Please enter the Scrap Route PIN.');
+      setPinErrorCode('SCRAP_ROUTE_PIN_EMPTY');
       return;
     }
     setPinError(null);
+    setPinErrorCode(null);
     setPinSuccess(null);
     setVerifyingPin(true);
     try {
@@ -218,12 +233,14 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         onScrapRouteAuthChange?.(true);
         setPinInput('');
         setPinError(null);
+        setPinErrorCode(null);
         setPinSuccess(
           res.message ||
             'Scrap Route PIN verified. Scrap Route certificate issuance is now unlocked for this session.'
         );
       } else {
         setPinError('Scrap Route PIN verification did not succeed. Please try again.');
+        setPinErrorCode('SCRAP_ROUTE_PIN_INVALID');
       }
     } catch (err) {
       if (
@@ -235,10 +252,13 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
       ) {
         setSessionExpired(true);
         setPinError('Your Maker session has expired. Please sign in again.');
+        setPinErrorCode(err.code);
       } else if (err instanceof ApiError) {
         setPinError(err.message);
+        setPinErrorCode(err.code ?? null);
       } else {
         setPinError('Unable to verify Scrap Route PIN. Please try again.');
+        setPinErrorCode('NETWORK_ERROR');
       }
     } finally {
       setVerifyingPin(false);
@@ -268,7 +288,51 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
     value: CreateCertificateInput[K]
   ) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+    if (key === 'vehicleRegNumber') {
+      setDuplicateMatch(null);
+      setShowOverridePanel(false);
+      setOverrideOwnerPassword('');
+      setOverrideReason('');
+      setOverrideAckCertNo('');
+    }
   };
+
+  const handleResetForm = useCallback(() => {
+    const fresh = createInitialForm();
+    idempotencyKeyRef.current = createIdempotencyKey();
+    setForm(fresh);
+    setSelectedMakeOption('');
+    setCustomMake('');
+    setDuplicateMatch(null);
+    setShowOverridePanel(false);
+    setOverrideOwnerPassword('');
+    setOverrideReason('');
+    setOverrideAckCertNo('');
+    setError(null);
+    void loadCandidates(fresh.issueDate, selectedBrand);
+  }, [loadCandidates, selectedBrand]);
+
+  const handleCheckVehicleRegistration = useCallback(async (rawReg: string) => {
+    const trimmed = rawReg.trim();
+    if (trimmed.length < 4) {
+      setDuplicateMatch(null);
+      return;
+    }
+    setCheckingReg(true);
+    try {
+      const res = await api.checkVehicleRegistration(trimmed);
+      if (res.duplicate && res.match) {
+        setDuplicateMatch(res.match);
+      } else {
+        setDuplicateMatch(null);
+        setShowOverridePanel(false);
+      }
+    } catch {
+      // Server-side atomic transaction still enforces duplicate protection on submit
+    } finally {
+      setCheckingReg(false);
+    }
+  }, []);
 
   const handleMakeDropdownChange = (val: string) => {
     setSelectedMakeOption(val);
@@ -309,6 +373,39 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
       const cleanedIdNumber = (form.idProofNumber ?? '').trim();
       const cleanedIdType: IdProofType = cleanedIdNumber ? (form.idProofType ?? '') : '';
 
+      // Enforce duplicate registration safeguard before automatic issuance
+      let duplicateOverridePayload: CreateCertificateInput['duplicateOverride'] | undefined;
+      if (duplicateMatch) {
+        if (!showOverridePanel) {
+          setError(
+            `Duplicate vehicle registration ${duplicateMatch.displayRegNumber} is already linked to certificate ${duplicateMatch.existingCertificateNumber}. Automatic issuance is blocked. Use the Owner-Authorized Exception workflow below only if a verified exception is required.`
+          );
+          return;
+        }
+        if (!overrideOwnerPassword.trim()) {
+          setError('Main Core Admin password is required to authorize a duplicate vehicle registration exception.');
+          return;
+        }
+        if (overrideReason.trim().length < 8) {
+          setError('Please enter a detailed written reason (at least 8 characters) for the duplicate registration exception.');
+          return;
+        }
+        if (
+          overrideAckCertNo.trim().toUpperCase() !==
+          duplicateMatch.existingCertificateNumber.trim().toUpperCase()
+        ) {
+          setError(
+            `Please type the exact existing certificate number (${duplicateMatch.existingCertificateNumber}) to acknowledge the existing record.`
+          );
+          return;
+        }
+        duplicateOverridePayload = {
+          ownerPassword: overrideOwnerPassword,
+          reason: overrideReason.trim(),
+          acknowledgedCertificateNumber: overrideAckCertNo.trim(),
+        };
+      }
+
       const matchedCandidates =
         candidates && candidates.brand === selectedBrand ? candidates : null;
 
@@ -322,14 +419,15 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           make: effectiveMake,
           certificateNumber: matchedCandidates?.certificateNumber,
           scrappingRegNumber: matchedCandidates?.scrappingRegNumber,
+          duplicateOverride: duplicateOverridePayload,
         },
         idempotencyKeyRef.current
       );
 
-      // Authoritative persistence confirmed!
+      // Authoritative persistence & Firestore read-back confirmed!
       onCertificateCreated(result.certificate);
 
-      // Automatically generate, open in a new tab, and download the official PDF
+      // Automatically generate, open in a new tab, and download the official PDF strictly from saved Firestore record
       let pdfMeta: {
         pdfFileName?: string;
         pdfBlobUrl?: string;
@@ -360,17 +458,33 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         ...pdfMeta,
       });
 
-      // Rotate idempotency key ONLY after confirmed persistence
+      // Completely wipe form state and rotate idempotency key ONLY after confirmed persistence
       idempotencyKeyRef.current = createIdempotencyKey();
       const resetForm = createInitialForm();
       setForm(resetForm);
       setSelectedMakeOption('');
       setCustomMake('');
+      setDuplicateMatch(null);
+      setShowOverridePanel(false);
+      setOverrideOwnerPassword('');
+      setOverrideReason('');
+      setOverrideAckCertNo('');
       void loadCandidates(resetForm.issueDate, selectedBrand);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setSessionExpired(true);
         setError('Your session has expired or is no longer valid. Please sign in again to issue certificates.');
+      } else if (
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === 'DUPLICATE_VEHICLE_REGISTRATION'
+      ) {
+        const existing = err.details?.existingCertificate as DuplicateRegistrationMatch | undefined;
+        if (existing) {
+          setDuplicateMatch(existing);
+        }
+        setOverrideOwnerPassword('');
+        setError(err.message);
       } else if (
         err instanceof ApiError &&
         err.status === 403 &&
@@ -382,6 +496,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         setCandidates(null);
         setPinError('Scrap Route PIN verification is required before issuing Scrap Route certificates.');
       } else {
+        setOverrideOwnerPassword('');
         setError(
           err instanceof ApiError
             ? err.message
@@ -663,19 +778,57 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
             </div>
           </div>
 
-          {!scrapRoutePinConfigured && (
-            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
-              <strong>Server Setup Needed:</strong> Configure <code className="font-mono">SCRAP_ROUTE_PIN</code> in your server / Vercel environment variables before unlocking Scrap Route issuance.
+          {(scrapRoutePinStatus === 'missing' || (!scrapRoutePinStatus && !scrapRoutePinConfigured)) && (
+            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+              <strong>Server Environment Variable Missing:</strong>{' '}
+              <code className="font-mono">SCRAP_ROUTE_PIN</code> is not configured on this deployment.
+              Add <code className="font-mono">SCRAP_ROUTE_PIN</code> in{' '}
+              <strong>Vercel &rarr; Project Settings &rarr; Environment Variables (Production)</strong>{' '}
+              and trigger a fresh redeploy. (This is a server configuration issue, not an incorrect PIN.)
+            </div>
+          )}
+
+          {scrapRoutePinStatus === 'invalid_format' && (
+            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+              <strong>Server Configuration Format Error:</strong>{' '}
+              <code className="font-mono">SCRAP_ROUTE_PIN</code> is set to an invalid hash format.
+              Update it in Vercel Environment Variables (Production) to a plain PIN or valid salted{' '}
+              <code className="font-mono">scrypt$salt$key</code> hash and redeploy.
             </div>
           )}
 
           {pinError && (
             <div
               role="alert"
-              className="mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2"
+              className={`mt-4 p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                pinErrorCode === 'SCRAP_ROUTE_PIN_UNCONFIGURED' ||
+                pinErrorCode === 'SCRAP_ROUTE_PIN_INVALID_CONFIG'
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{pinError}</span>
+              <AlertCircle
+                className={`w-4 h-4 shrink-0 mt-0.5 ${
+                  pinErrorCode === 'SCRAP_ROUTE_PIN_UNCONFIGURED' ||
+                  pinErrorCode === 'SCRAP_ROUTE_PIN_INVALID_CONFIG'
+                    ? 'text-amber-600'
+                    : 'text-red-600'
+                }`}
+              />
+              <div>
+                <div className="font-semibold mb-0.5">
+                  {pinErrorCode === 'SCRAP_ROUTE_PIN_UNCONFIGURED'
+                    ? 'Missing Server Configuration (HTTP 503)'
+                    : pinErrorCode === 'SCRAP_ROUTE_PIN_INVALID_CONFIG'
+                      ? 'Invalid Server PIN Configuration (HTTP 500)'
+                      : pinErrorCode === 'SCRAP_ROUTE_PIN_INVALID'
+                        ? 'Incorrect Scrap Route PIN (HTTP 401)'
+                        : pinErrorCode === 'SCRAP_ROUTE_PIN_RATE_LIMITED'
+                          ? 'PIN Verification Temporarily Paused (HTTP 429)'
+                          : 'Verification Error'}
+                </div>
+                <span>{pinError}</span>
+              </div>
             </div>
           )}
 
@@ -832,9 +985,28 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 minLength={4}
                 value={form.vehicleRegNumber}
                 onChange={(e) => updateField('vehicleRegNumber', e.target.value.toUpperCase())}
+                onBlur={(e) => void handleCheckVehicleRegistration(e.target.value)}
                 placeholder="e.g. DL01AB1234"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                className={`w-full px-3 py-2 rounded-lg border text-sm font-mono uppercase focus:outline-none focus:ring-2 ${
+                  duplicateMatch
+                    ? 'border-amber-500 bg-amber-50/40 focus:ring-amber-500'
+                    : 'border-slate-300 focus:ring-[#059669]'
+                }`}
               />
+              {checkingReg && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Checking permanent registration registry...
+                </p>
+              )}
+              {duplicateMatch && !checkingReg && (
+                <p className="mt-1 text-[11px] font-semibold text-amber-800">
+                  Already issued on {duplicateMatch.existingCertificateNumber} (
+                  {duplicateMatch.existingStatus === 'SOFT_DELETED'
+                    ? 'ARCHIVED'
+                    : duplicateMatch.existingStatus}
+                  )
+                </p>
+              )}
             </div>
 
             <div>
@@ -998,28 +1170,179 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           </div>
         </div>
 
+        {/* Duplicate Vehicle Registration Protection & Owner-Authorized Exception Panel */}
+        {duplicateMatch && (
+          <div
+            role="alert"
+            className="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1.5 text-xs text-amber-950 flex-1">
+                <div className="font-display font-bold text-sm text-amber-950">
+                  Duplicate Vehicle Registration Number Detected — Automatic Issuance Stopped
+                </div>
+                <p className="leading-relaxed">
+                  Registration number{' '}
+                  <span className="font-mono font-bold">{duplicateMatch.displayRegNumber}</span>{' '}
+                  (normalized key <span className="font-mono">{duplicateMatch.normalizedRegNumber}</span>) is
+                  permanently linked to an existing certificate in Firestore. A single vehicle
+                  registration number cannot automatically receive multiple scrapping certificates.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 rounded-lg bg-white border border-amber-200 mt-2">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Existing Certificate</div>
+                    <div className="font-mono font-bold text-[#0B1F3A]">
+                      {duplicateMatch.existingCertificateNumber}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Brand &amp; Status</div>
+                    <div className="font-semibold text-slate-800">
+                      {duplicateMatch.existingBrand === 'scrap_route'
+                        ? 'Scrap Route'
+                        : 'Parivahan Scrappers'}{' '}
+                      ·{' '}
+                      {duplicateMatch.existingStatus === 'SOFT_DELETED'
+                        ? 'ARCHIVED'
+                        : duplicateMatch.existingStatus}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Issued Date</div>
+                    <div className="font-mono text-slate-800">{duplicateMatch.existingIssueDate}</div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <div className="text-[11px] text-slate-500">Original Owner</div>
+                    <div className="font-semibold text-slate-900">
+                      {duplicateMatch.existingOwnerName}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-slate-500">Vehicle</div>
+                    <div className="text-slate-800">{duplicateMatch.existingVehicleSummary}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-amber-200">
+              <p className="text-[11px] text-amber-900">
+                Verify the RC number above, or request an Owner-Authorized Exception (Main Core
+                Admin password + written reason required; original record is never overwritten).
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowOverridePanel((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-xs font-semibold text-amber-950 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {showOverridePanel
+                  ? 'Cancel Owner Exception'
+                  : 'Owner-Authorized Exception Workflow'}
+              </button>
+            </div>
+
+            {showOverridePanel && (
+              <div className="p-4 rounded-lg bg-white border border-amber-300 space-y-3">
+                <div className="text-xs font-bold text-[#0B1F3A]">
+                  Owner-Authorized Duplicate Registration Exception
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Approving this exception creates a brand-new separate certificate with a new
+                  certificate number, preserves{' '}
+                  <span className="font-mono font-semibold">
+                    {duplicateMatch.existingCertificateNumber}
+                  </span>{' '}
+                  untouched, and records a permanent audit entry.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Main Core Admin Password <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={overrideOwnerPassword}
+                      onChange={(e) => setOverrideOwnerPassword(e.target.value)}
+                      placeholder="Enter Main Core Admin password"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Acknowledge Existing Cert No.{' '}
+                      <span className="font-mono font-semibold text-[#0B1F3A]">
+                        ({duplicateMatch.existingCertificateNumber})
+                      </span>{' '}
+                      <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={overrideAckCertNo}
+                      onChange={(e) => setOverrideAckCertNo(e.target.value.toUpperCase())}
+                      placeholder={duplicateMatch.existingCertificateNumber}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Written Exception Reason (min. 8 characters){' '}
+                      <span className="text-red-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                      placeholder="e.g. Prior certificate cancelled due to RC transfer; issuing verified replacement record"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Form Actions */}
         <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
           <p className="text-xs text-slate-500">
-            Issuance computes a canonical SHA-256 digest, reserves both numbers atomically, and
-            prevents duplicate commits via idempotency protection.
+            Issuance computes a canonical SHA-256 digest, verifies registration uniqueness
+            atomically, confirms Firestore read-back, and prevents duplicate commits via
+            idempotency protection.
           </p>
-          <button
-            type="submit"
-            disabled={submitting}
-            className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-white font-semibold text-sm transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
-              isScrapRoute
-                ? 'bg-[#065F46] hover:bg-[#064E3B]'
-                : 'bg-[#059669] hover:bg-[#047857]'
-            }`}
-          >
-            <FilePlus2 className="w-4 h-4" />
-            {submitting
-              ? 'Committing Certificate...'
-              : isScrapRoute
-                ? 'Issue Scrap Route Certificate'
-                : 'Issue Parivahan Certificate'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end shrink-0">
+            <button
+              type="button"
+              onClick={handleResetForm}
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Clear Form
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || (Boolean(duplicateMatch) && !showOverridePanel)}
+              className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-white font-semibold text-sm transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
+                duplicateMatch && showOverridePanel
+                  ? 'bg-amber-700 hover:bg-amber-800'
+                  : isScrapRoute
+                    ? 'bg-[#065F46] hover:bg-[#064E3B]'
+                    : 'bg-[#059669] hover:bg-[#047857]'
+              }`}
+            >
+              <FilePlus2 className="w-4 h-4" />
+              {submitting
+                ? 'Committing & Verifying...'
+                : duplicateMatch && showOverridePanel
+                  ? 'Issue via Owner Exception'
+                  : isScrapRoute
+                    ? 'Issue Scrap Route Certificate'
+                    : 'Issue Parivahan Certificate'}
+            </button>
+          </div>
         </div>
       </form>
       )}

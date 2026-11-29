@@ -11,8 +11,14 @@ import type {
   SystemErrorLog,
   SystemSettings,
   UserRole,
+  VehicleRegistrationRegistryRecord,
 } from '../shared/types.js';
-import { computeSha256, generateRecordId, resolveCertificateBrand } from './crypto.js';
+import {
+  computeSha256,
+  generateRecordId,
+  normalizeVehicleRegNumber,
+  resolveCertificateBrand,
+} from './crypto.js';
 
 export interface ReservedCertNumberRecord {
   certificateNumber: string;
@@ -103,7 +109,7 @@ export interface RegistryStore {
   getSettings(): Promise<SystemSettings>;
   saveSettings(settings: SystemSettings): Promise<void>;
 
-  // Reserved Numbers
+  // Reserved Numbers & Permanent Vehicle Registration Registry
   isCertNumberReserved(certNumber: string): Promise<boolean>;
   isScrappingRegReserved(regNumber: string): Promise<boolean>;
   getReservedCounts(): Promise<{ certCount: number; regCount: number }>;
@@ -111,21 +117,41 @@ export interface RegistryStore {
     certNumbers: ReservedCertNumberRecord[];
     regNumbers: ReservedRegNumberRecord[];
   }>;
+  getVehicleRegistrationRecord(
+    normalizedReg: string
+  ): Promise<VehicleRegistrationRegistryRecord | null>;
+  getAllVehicleRegistrationRecords(): Promise<VehicleRegistrationRegistryRecord[]>;
+  findCertificatesByNormalizedVehicleReg(normalizedReg: string): Promise<CertificateRecord[]>;
 
   // Idempotency
   getIdempotencyRecord(key: string): Promise<IdempotencyRecord | null>;
 
-  // Atomic Certificate Creation (certificate + cert reservation + reg reservation + idempotency + initial version + audit)
+  // Atomic Certificate Creation (certificate + cert reservation + reg reservation + vehicle reg registry + idempotency + initial version + audit)
   createCertificateAtomic(params: {
     certificate: CertificateRecord;
     idempotencyKey: string;
     auditLog: AuditLogEntry;
     initialVersionDoc?: CertificateVersionDocument;
+    vehicleRegistrationOverride?: {
+      existingPrimary?: {
+        certificateId: string;
+        certificateNumber: string;
+        brand: CertificateBrand;
+        ownerName: string;
+        issueDate: string;
+        displayRegNumber: string;
+        registeredAt: string;
+      };
+      approvedBy: string;
+      reason: string;
+      approvedAt: string;
+    };
   }): Promise<CertificateRecord>;
 
   // Append-Only Certificate Version History
   appendCertificateVersion(versionDoc: CertificateVersionDocument): Promise<void>;
   getCertificateVersions(certificateId: string): Promise<CertificateVersionDocument[]>;
+  getAllCertificateVersions(): Promise<CertificateVersionDocument[]>;
 
   // Certificate Reads & Mutations
   getCertificateById(id: string): Promise<CertificateRecord | null>;
@@ -174,6 +200,7 @@ export class StagingMemoryStore implements RegistryStore {
   private certificateVersions = new Map<string, CertificateVersionDocument>();
   private reservedCertNumbers = new Map<string, ReservedCertNumberRecord>();
   private reservedRegNumbers = new Map<string, ReservedRegNumberRecord>();
+  private vehicleRegistrationRegistry = new Map<string, VehicleRegistrationRegistryRecord>();
   private idempotencyKeys = new Map<string, IdempotencyRecord>();
   private auditLogs: AuditLogEntry[] = [];
   private backups = new Map<string, StoredBackupDocument>();
@@ -287,6 +314,35 @@ export class StagingMemoryStore implements RegistryStore {
     };
   }
 
+  async getVehicleRegistrationRecord(
+    normalizedReg: string
+  ): Promise<VehicleRegistrationRegistryRecord | null> {
+    const key = normalizeVehicleRegNumber(normalizedReg);
+    if (!key) return null;
+    const found = this.vehicleRegistrationRegistry.get(key);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getAllVehicleRegistrationRecords(): Promise<VehicleRegistrationRegistryRecord[]> {
+    return Array.from(this.vehicleRegistrationRegistry.values()).map((r) => structuredClone(r));
+  }
+
+  async findCertificatesByNormalizedVehicleReg(
+    normalizedReg: string
+  ): Promise<CertificateRecord[]> {
+    const key = normalizeVehicleRegNumber(normalizedReg);
+    if (!key) return [];
+    const matches: CertificateRecord[] = [];
+    for (const cert of this.certificates.values()) {
+      const certNorm =
+        cert.normalizedVehicleRegNumber || normalizeVehicleRegNumber(cert.vehicleRegNumber);
+      if (certNorm === key) {
+        matches.push(structuredClone(cert));
+      }
+    }
+    return matches.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   async getIdempotencyRecord(key: string): Promise<IdempotencyRecord | null> {
     return this.idempotencyKeys.get(key) ?? null;
   }
@@ -296,6 +352,20 @@ export class StagingMemoryStore implements RegistryStore {
     idempotencyKey: string;
     auditLog: AuditLogEntry;
     initialVersionDoc?: CertificateVersionDocument;
+    vehicleRegistrationOverride?: {
+      existingPrimary?: {
+        certificateId: string;
+        certificateNumber: string;
+        brand: CertificateBrand;
+        ownerName: string;
+        issueDate: string;
+        displayRegNumber: string;
+        registeredAt: string;
+      };
+      approvedBy: string;
+      reason: string;
+      approvedAt: string;
+    };
   }): Promise<CertificateRecord> {
     return this.runAtomic(() => {
       const existingIdemp = this.idempotencyKeys.get(params.idempotencyKey);
@@ -307,6 +377,9 @@ export class StagingMemoryStore implements RegistryStore {
       const certNo = params.certificate.certificateNumber.toUpperCase();
       const regNo = params.certificate.scrappingRegNumber.toUpperCase();
       const brand = resolveCertificateBrand(params.certificate);
+      const normalizedVehReg =
+        params.certificate.normalizedVehicleRegNumber ||
+        normalizeVehicleRegNumber(params.certificate.vehicleRegNumber);
 
       if (this.certificates.has(params.certificate.id)) {
         const err = new Error(`Certificate ID already exists: ${params.certificate.id}`);
@@ -322,6 +395,16 @@ export class StagingMemoryStore implements RegistryStore {
         const err = new Error(`Scrapping registration number collision: ${regNo}`);
         (err as NodeJS.ErrnoException).code = 'NUMBER_COLLISION';
         throw err;
+      }
+
+      if (normalizedVehReg && !params.vehicleRegistrationOverride) {
+        if (this.vehicleRegistrationRegistry.has(normalizedVehReg)) {
+          const err = new Error(
+            `Vehicle registration number already exists in permanent registry: ${normalizedVehReg}`
+          );
+          (err as NodeJS.ErrnoException).code = 'DUPLICATE_VEHICLE_REGISTRATION';
+          throw err;
+        }
       }
 
       const stored = structuredClone(params.certificate);
@@ -342,6 +425,70 @@ export class StagingMemoryStore implements RegistryStore {
         issuedAt: stored.createdAt,
         certificateId: stored.id,
       });
+
+      if (normalizedVehReg) {
+        const existingVehReg = this.vehicleRegistrationRegistry.get(normalizedVehReg);
+        if (existingVehReg && params.vehicleRegistrationOverride) {
+          // Preserve original primary registration record untouched; append audited exception
+          const updatedReg: VehicleRegistrationRegistryRecord = {
+            ...existingVehReg,
+            exceptionCertificateIds: [
+              ...(existingVehReg.exceptionCertificateIds ?? []),
+              stored.id,
+            ],
+            exceptionHistory: [
+              ...(existingVehReg.exceptionHistory ?? []),
+              {
+                certificateId: stored.id,
+                certificateNumber: certNo,
+                brand,
+                ownerName: stored.ownerName,
+                approvedBy: params.vehicleRegistrationOverride.approvedBy,
+                reason: params.vehicleRegistrationOverride.reason,
+                approvedAt: params.vehicleRegistrationOverride.approvedAt,
+              },
+            ],
+          };
+          this.vehicleRegistrationRegistry.set(normalizedVehReg, updatedReg);
+        } else if (!existingVehReg && params.vehicleRegistrationOverride?.existingPrimary) {
+          // Historical certificate existed before registry rollout: record original first, then exception
+          const p = params.vehicleRegistrationOverride.existingPrimary;
+          this.vehicleRegistrationRegistry.set(normalizedVehReg, {
+            normalizedRegNumber: normalizedVehReg,
+            displayRegNumber: p.displayRegNumber,
+            certificateId: p.certificateId,
+            certificateNumber: p.certificateNumber,
+            brand: p.brand,
+            ownerName: p.ownerName,
+            issueDate: p.issueDate,
+            registeredAt: p.registeredAt,
+            exceptionCertificateIds: [stored.id],
+            exceptionHistory: [
+              {
+                certificateId: stored.id,
+                certificateNumber: certNo,
+                brand,
+                ownerName: stored.ownerName,
+                approvedBy: params.vehicleRegistrationOverride.approvedBy,
+                reason: params.vehicleRegistrationOverride.reason,
+                approvedAt: params.vehicleRegistrationOverride.approvedAt,
+              },
+            ],
+          });
+        } else if (!existingVehReg) {
+          this.vehicleRegistrationRegistry.set(normalizedVehReg, {
+            normalizedRegNumber: normalizedVehReg,
+            displayRegNumber: stored.vehicleRegNumber,
+            certificateId: stored.id,
+            certificateNumber: certNo,
+            brand,
+            ownerName: stored.ownerName,
+            issueDate: stored.issueDate,
+            registeredAt: stored.createdAt,
+          });
+        }
+      }
+
       this.idempotencyKeys.set(params.idempotencyKey, {
         key: params.idempotencyKey,
         certificateId: stored.id,
@@ -373,6 +520,10 @@ export class StagingMemoryStore implements RegistryStore {
       .map((v) => structuredClone(v));
   }
 
+  async getAllCertificateVersions(): Promise<CertificateVersionDocument[]> {
+    return Array.from(this.certificateVersions.values()).map((v) => structuredClone(v));
+  }
+
   /**
    * Loads a backup payload directly into this isolated staging instance for
    * pre-recovery verification without ever touching production data.
@@ -382,13 +533,17 @@ export class StagingMemoryStore implements RegistryStore {
       certificates?: CertificateRecord[];
       reservedCertNumbers?: ReservedCertNumberRecord[];
       reservedRegNumbers?: ReservedRegNumberRecord[];
+      vehicleRegistrationRegistry?: VehicleRegistrationRegistryRecord[];
       certificateVersions?: CertificateVersionDocument[];
+      auditLogs?: AuditLogEntry[];
       settings?: SystemSettings;
     };
     this.certificates.clear();
     this.reservedCertNumbers.clear();
     this.reservedRegNumbers.clear();
+    this.vehicleRegistrationRegistry.clear();
     this.certificateVersions.clear();
+    this.auditLogs = [];
 
     const certs = parsed.certificates ?? [];
     for (const cert of certs) {
@@ -400,8 +555,17 @@ export class StagingMemoryStore implements RegistryStore {
     for (const r of parsed.reservedRegNumbers ?? []) {
       this.reservedRegNumbers.set(r.scrappingRegNumber.toUpperCase(), structuredClone(r));
     }
+    for (const vr of parsed.vehicleRegistrationRegistry ?? []) {
+      this.vehicleRegistrationRegistry.set(
+        normalizeVehicleRegNumber(vr.normalizedRegNumber || vr.displayRegNumber),
+        structuredClone(vr)
+      );
+    }
     for (const v of parsed.certificateVersions ?? []) {
       this.certificateVersions.set(v.id, structuredClone(v));
+    }
+    for (const log of parsed.auditLogs ?? []) {
+      this.auditLogs.push(structuredClone(log));
     }
     if (parsed.settings) {
       this.settings = structuredClone(parsed.settings);
@@ -464,13 +628,26 @@ export class StagingMemoryStore implements RegistryStore {
     trigger: BackupSnapshot['trigger']
   ): Promise<BackupSnapshot> {
     const certs = await this.getAllCertificates();
+    const pdfReferences = certs.map((c) => ({
+      certificateId: c.id,
+      certificateNumber: c.certificateNumber,
+      brand: resolveCertificateBrand(c),
+      version: c.version,
+      pdfStoragePath: c.pdfStoragePath ?? null,
+      pdfVersions: c.pdfVersions ?? [],
+      driveFileId: c.driveFileId ?? null,
+      driveSyncStatus: c.driveSyncStatus,
+    }));
     const payloadObj = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: new Date().toISOString(),
       certificates: certs,
       reservedCertNumbers: Array.from(this.reservedCertNumbers.values()),
       reservedRegNumbers: Array.from(this.reservedRegNumbers.values()),
+      vehicleRegistrationRegistry: Array.from(this.vehicleRegistrationRegistry.values()),
       certificateVersions: Array.from(this.certificateVersions.values()),
+      auditLogs: this.auditLogs.slice(0, 500),
+      pdfReferences,
       settings: this.settings,
     };
     const payloadJson = JSON.stringify(payloadObj);
@@ -578,18 +755,31 @@ export class StagingMemoryStore implements RegistryStore {
       certificates: CertificateRecord[];
       reservedCertNumbers: Array<{ certificateNumber: string; reservedAt: string; certificateId: string }>;
       reservedRegNumbers: Array<{ scrappingRegNumber: string; reservedAt: string; certificateId: string }>;
+      vehicleRegistrationRegistry?: VehicleRegistrationRegistryRecord[];
+      certificateVersions?: CertificateVersionDocument[];
     };
 
     this.certificates.clear();
     for (const cert of parsed.certificates) {
       this.certificates.set(cert.id, structuredClone(cert));
     }
-    // Union reserved numbers so previously issued numbers are NEVER freed for reuse
+    // Union reserved numbers & vehicle registration registry so historical identifiers are NEVER freed for reuse
     for (const r of parsed.reservedCertNumbers) {
       this.reservedCertNumbers.set(r.certificateNumber.toUpperCase(), r);
     }
     for (const r of parsed.reservedRegNumbers) {
       this.reservedRegNumbers.set(r.scrappingRegNumber.toUpperCase(), r);
+    }
+    for (const vr of parsed.vehicleRegistrationRegistry ?? []) {
+      const key = normalizeVehicleRegNumber(vr.normalizedRegNumber || vr.displayRegNumber);
+      if (key && !this.vehicleRegistrationRegistry.has(key)) {
+        this.vehicleRegistrationRegistry.set(key, structuredClone(vr));
+      }
+    }
+    for (const v of parsed.certificateVersions ?? []) {
+      if (!this.certificateVersions.has(v.id)) {
+        this.certificateVersions.set(v.id, structuredClone(v));
+      }
     }
     return {
       restoredCount: parsed.certificates.length,
@@ -1122,6 +1312,62 @@ export class FirestoreRestStore implements RegistryStore {
     return { certNumbers, regNumbers };
   }
 
+  async getVehicleRegistrationRecord(
+    normalizedReg: string
+  ): Promise<VehicleRegistrationRegistryRecord | null> {
+    const key = normalizeVehicleRegNumber(normalizedReg);
+    if (!key) return null;
+    return this.getDoc<VehicleRegistrationRegistryRecord>(
+      'vehicle_registration_registry',
+      encodeDocKey(key)
+    );
+  }
+
+  async getAllVehicleRegistrationRecords(): Promise<VehicleRegistrationRegistryRecord[]> {
+    return this.listCollection<VehicleRegistrationRegistryRecord>('vehicle_registration_registry');
+  }
+
+  async findCertificatesByNormalizedVehicleReg(
+    normalizedReg: string
+  ): Promise<CertificateRecord[]> {
+    const key = normalizeVehicleRegNumber(normalizedReg);
+    if (!key) return [];
+    // First try fast indexed query on normalizedVehicleRegNumber
+    const res = await this.fsFetch(`${this.apiBase}:runQuery`, {
+      method: 'POST',
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'certificates' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'normalizedVehicleRegNumber' },
+              op: 'EQUAL',
+              value: { stringValue: key },
+            },
+          },
+        },
+      }),
+    });
+    const indexedMatches: CertificateRecord[] = [];
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{ document?: { fields?: Record<string, FirestoreValue> } }>;
+      for (const row of rows) {
+        if (row.document) indexedMatches.push(fromFirestoreDoc<CertificateRecord>(row.document));
+      }
+    }
+    if (indexedMatches.length > 0) {
+      return indexedMatches.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }
+    // Backward-compatible scan covering pre-upgrade historical certificates without normalizedVehicleRegNumber
+    const all = await this.listCollection<CertificateRecord>('certificates');
+    return all
+      .filter((c) => {
+        const cNorm = c.normalizedVehicleRegNumber || normalizeVehicleRegNumber(c.vehicleRegNumber);
+        return cNorm === key;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
   async getIdempotencyRecord(key: string): Promise<IdempotencyRecord | null> {
     return this.getDoc<IdempotencyRecord>('idempotency_keys', encodeDocKey(key));
   }
@@ -1131,6 +1377,20 @@ export class FirestoreRestStore implements RegistryStore {
     idempotencyKey: string;
     auditLog: AuditLogEntry;
     initialVersionDoc?: CertificateVersionDocument;
+    vehicleRegistrationOverride?: {
+      existingPrimary?: {
+        certificateId: string;
+        certificateNumber: string;
+        brand: CertificateBrand;
+        ownerName: string;
+        issueDate: string;
+        displayRegNumber: string;
+        registeredAt: string;
+      };
+      approvedBy: string;
+      reason: string;
+      approvedAt: string;
+    };
   }): Promise<CertificateRecord> {
     const existingIdemp = await this.getIdempotencyRecord(params.idempotencyKey);
     if (existingIdemp) {
@@ -1142,8 +1402,11 @@ export class FirestoreRestStore implements RegistryStore {
     const regKey = encodeDocKey(params.certificate.scrappingRegNumber.toUpperCase());
     const idempKey = encodeDocKey(params.idempotencyKey);
     const brand = resolveCertificateBrand(params.certificate);
+    const normalizedVehReg =
+      params.certificate.normalizedVehicleRegNumber ||
+      normalizeVehicleRegNumber(params.certificate.vehicleRegNumber);
 
-    // Atomic Firestore commit with precondition exists: false on certificate, reservations, idempotency key & initial version
+    // Atomic Firestore commit with precondition exists: false on certificate, reservations, idempotency key, vehicle reg & initial version
     const writes: Array<Record<string, unknown>> = [
       {
         update: {
@@ -1200,6 +1463,78 @@ export class FirestoreRestStore implements RegistryStore {
       },
     ];
 
+    if (normalizedVehReg) {
+      const vehRegDocKey = encodeDocKey(normalizedVehReg);
+      if (!params.vehicleRegistrationOverride) {
+        writes.push({
+          update: {
+            name: `${this.docRoot}/vehicle_registration_registry/${vehRegDocKey}`,
+            fields: toFirestoreFields({
+              normalizedRegNumber: normalizedVehReg,
+              displayRegNumber: params.certificate.vehicleRegNumber,
+              certificateId: params.certificate.id,
+              certificateNumber: params.certificate.certificateNumber.toUpperCase(),
+              brand,
+              ownerName: params.certificate.ownerName,
+              issueDate: params.certificate.issueDate,
+              registeredAt: params.certificate.createdAt,
+            }),
+          },
+          currentDocument: { exists: false },
+        });
+      } else {
+        const existingVehReg = await this.getVehicleRegistrationRecord(normalizedVehReg);
+        const exceptionEntry = {
+          certificateId: params.certificate.id,
+          certificateNumber: params.certificate.certificateNumber.toUpperCase(),
+          brand,
+          ownerName: params.certificate.ownerName,
+          approvedBy: params.vehicleRegistrationOverride.approvedBy,
+          reason: params.vehicleRegistrationOverride.reason,
+          approvedAt: params.vehicleRegistrationOverride.approvedAt,
+        };
+        const mergedRecord: VehicleRegistrationRegistryRecord = existingVehReg
+          ? {
+              ...existingVehReg,
+              exceptionCertificateIds: [
+                ...(existingVehReg.exceptionCertificateIds ?? []),
+                params.certificate.id,
+              ],
+              exceptionHistory: [...(existingVehReg.exceptionHistory ?? []), exceptionEntry],
+            }
+          : params.vehicleRegistrationOverride.existingPrimary
+            ? {
+                normalizedRegNumber: normalizedVehReg,
+                displayRegNumber: params.vehicleRegistrationOverride.existingPrimary.displayRegNumber,
+                certificateId: params.vehicleRegistrationOverride.existingPrimary.certificateId,
+                certificateNumber:
+                  params.vehicleRegistrationOverride.existingPrimary.certificateNumber,
+                brand: params.vehicleRegistrationOverride.existingPrimary.brand,
+                ownerName: params.vehicleRegistrationOverride.existingPrimary.ownerName,
+                issueDate: params.vehicleRegistrationOverride.existingPrimary.issueDate,
+                registeredAt: params.vehicleRegistrationOverride.existingPrimary.registeredAt,
+                exceptionCertificateIds: [params.certificate.id],
+                exceptionHistory: [exceptionEntry],
+              }
+            : {
+                normalizedRegNumber: normalizedVehReg,
+                displayRegNumber: params.certificate.vehicleRegNumber,
+                certificateId: params.certificate.id,
+                certificateNumber: params.certificate.certificateNumber.toUpperCase(),
+                brand,
+                ownerName: params.certificate.ownerName,
+                issueDate: params.certificate.issueDate,
+                registeredAt: params.certificate.createdAt,
+              };
+        writes.push({
+          update: {
+            name: `${this.docRoot}/vehicle_registration_registry/${vehRegDocKey}`,
+            fields: toFirestoreFields(mergedRecord as unknown as Record<string, unknown>),
+          },
+        });
+      }
+    }
+
     if (params.initialVersionDoc) {
       writes.push({
         update: {
@@ -1227,6 +1562,17 @@ export class FirestoreRestStore implements RegistryStore {
         if (raceIdemp) {
           const raceCert = await this.getCertificateById(raceIdemp.certificateId);
           if (raceCert) return raceCert;
+        }
+        // Check if the conflict came from concurrent duplicate vehicle registration
+        if (normalizedVehReg && !params.vehicleRegistrationOverride) {
+          const existingVehReg = await this.getVehicleRegistrationRecord(normalizedVehReg);
+          if (existingVehReg) {
+            const dupErr = new Error(
+              `Vehicle registration number already exists in permanent registry: ${normalizedVehReg}`
+            );
+            (dupErr as NodeJS.ErrnoException).code = 'DUPLICATE_VEHICLE_REGISTRATION';
+            throw dupErr;
+          }
         }
         const err = new Error('Certificate or registration number collision');
         (err as NodeJS.ErrnoException).code = 'NUMBER_COLLISION';
@@ -1285,6 +1631,10 @@ export class FirestoreRestStore implements RegistryStore {
       }
     }
     return items.sort((a, b) => b.version - a.version || b.recordedAt.localeCompare(a.recordedAt));
+  }
+
+  async getAllCertificateVersions(): Promise<CertificateVersionDocument[]> {
+    return this.listCollection<CertificateVersionDocument>('certificate_versions');
   }
 
   async getCertificateById(id: string): Promise<CertificateRecord | null> {
@@ -1358,20 +1708,47 @@ export class FirestoreRestStore implements RegistryStore {
     createdBy: string,
     trigger: BackupSnapshot['trigger']
   ): Promise<BackupSnapshot> {
-    const [certs, reservedCerts, reservedRegs, settings, auditLogCount] = await Promise.all([
+    const [
+      certs,
+      reservedCerts,
+      reservedRegs,
+      vehicleRegRecords,
+      certificateVersions,
+      recentAuditLogs,
+      settings,
+      auditLogCount,
+    ] = await Promise.all([
       this.getAllCertificates(),
       this.listCollection<ReservedCertNumberRecord>('reserved_certificate_numbers'),
       this.listCollection<ReservedRegNumberRecord>('reserved_scrapping_numbers'),
+      this.listCollection<VehicleRegistrationRegistryRecord>('vehicle_registration_registry'),
+      this.listCollection<CertificateVersionDocument>('certificate_versions'),
+      this.getAuditLogs(500),
       this.getSettings(),
       this.countCollection('audit_logs'),
     ]);
 
+    const pdfReferences = certs.map((c) => ({
+      certificateId: c.id,
+      certificateNumber: c.certificateNumber,
+      brand: resolveCertificateBrand(c),
+      version: c.version,
+      pdfStoragePath: c.pdfStoragePath ?? null,
+      pdfVersions: c.pdfVersions ?? [],
+      driveFileId: c.driveFileId ?? null,
+      driveSyncStatus: c.driveSyncStatus,
+    }));
+
     const payloadObj = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: new Date().toISOString(),
       certificates: certs,
       reservedCertNumbers: reservedCerts,
       reservedRegNumbers: reservedRegs,
+      vehicleRegistrationRegistry: vehicleRegRecords,
+      certificateVersions,
+      auditLogs: recentAuditLogs,
+      pdfReferences,
       settings,
     };
     const payloadJson = JSON.stringify(payloadObj);
@@ -1503,6 +1880,8 @@ export class FirestoreRestStore implements RegistryStore {
       certificates: CertificateRecord[];
       reservedCertNumbers?: Array<{ certificateNumber: string; reservedAt: string; certificateId: string }>;
       reservedRegNumbers?: Array<{ scrappingRegNumber: string; reservedAt: string; certificateId: string }>;
+      vehicleRegistrationRegistry?: VehicleRegistrationRegistryRecord[];
+      certificateVersions?: CertificateVersionDocument[];
     };
 
     const currentCerts = await this.getAllCertificates();
@@ -1529,7 +1908,7 @@ export class FirestoreRestStore implements RegistryStore {
       }
     }
 
-    // 3. Union reserved numbers so previously issued numbers are NEVER freed for reuse
+    // 3. Union reserved numbers & vehicle registration registry so historical identifiers are NEVER freed for reuse
     for (const r of parsed.reservedCertNumbers ?? []) {
       const normalized = r.certificateNumber.toUpperCase();
       writes.push({
@@ -1553,6 +1932,25 @@ export class FirestoreRestStore implements RegistryStore {
             reservedAt: r.reservedAt,
             certificateId: r.certificateId,
           }),
+        },
+      });
+    }
+    for (const vr of parsed.vehicleRegistrationRegistry ?? []) {
+      const normalized = normalizeVehicleRegNumber(vr.normalizedRegNumber || vr.displayRegNumber);
+      if (normalized) {
+        writes.push({
+          update: {
+            name: `${this.docRoot}/vehicle_registration_registry/${encodeDocKey(normalized)}`,
+            fields: toFirestoreFields(vr as unknown as Record<string, unknown>),
+          },
+        });
+      }
+    }
+    for (const v of parsed.certificateVersions ?? []) {
+      writes.push({
+        update: {
+          name: `${this.docRoot}/certificate_versions/${encodeDocKey(v.id)}`,
+          fields: toFirestoreFields(v as unknown as Record<string, unknown>),
         },
       });
     }
@@ -1630,10 +2028,14 @@ class UnconfiguredProductionStore implements RegistryStore {
   async isScrappingRegReserved(): Promise<boolean> { return this.fail(); }
   async getReservedCounts() { return { certCount: 0, regCount: 0 }; }
   async getAllReservedNumbers() { return this.fail(); }
+  async getVehicleRegistrationRecord(): Promise<VehicleRegistrationRegistryRecord | null> { return this.fail(); }
+  async getAllVehicleRegistrationRecords(): Promise<VehicleRegistrationRegistryRecord[]> { return this.fail(); }
+  async findCertificatesByNormalizedVehicleReg(): Promise<CertificateRecord[]> { return this.fail(); }
   async getIdempotencyRecord(): Promise<IdempotencyRecord | null> { return this.fail(); }
   async createCertificateAtomic(): Promise<CertificateRecord> { return this.fail(); }
   async appendCertificateVersion() { this.fail(); }
   async getCertificateVersions(): Promise<CertificateVersionDocument[]> { return this.fail(); }
+  async getAllCertificateVersions(): Promise<CertificateVersionDocument[]> { return this.fail(); }
   async getCertificateById(): Promise<CertificateRecord | null> { return this.fail(); }
   async getCertificateByNumber(): Promise<CertificateRecord | null> { return this.fail(); }
   async getRecentActiveCertificates(): Promise<CertificateRecord[]> { return this.fail(); }

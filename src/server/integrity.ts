@@ -1,13 +1,16 @@
 import type {
   CertificateCoreFields,
+  CertificateFieldDiff,
   CertificateRecord,
   DatabaseIntegrityReport,
   IntegrityDiscrepancy,
+  StagingRestoreComparison,
   StagingRestoreVerificationResult,
 } from '../shared/types.js';
 import {
   computeCanonicalHash,
   computeSha256,
+  normalizeVehicleRegNumber,
   resolveCertificateBrand,
   timingSafeStringEqual,
 } from './crypto.js';
@@ -35,38 +38,50 @@ export function extractCertificateCoreFields(cert: CertificateRecord): Certifica
   };
 }
 
+const CERTIFICATE_CORE_KEYS: Array<keyof CertificateCoreFields> = [
+  'ownerName',
+  'ownerAddress',
+  'idProofType',
+  'idProofNumber',
+  'vehicleRegNumber',
+  'make',
+  'model',
+  'manufactureYear',
+  'chassisNumber',
+  'engineNumber',
+  'unhideChassisEngine',
+  'rtoAuthority',
+  'issueDate',
+  'handoverDate',
+  'facilityName',
+  'facilityAddress',
+  'remarks',
+];
+
+export function computeCertificateFieldDiffs(
+  previous: CertificateCoreFields,
+  next: CertificateCoreFields
+): CertificateFieldDiff[] {
+  const diffs: CertificateFieldDiff[] = [];
+  for (const key of CERTIFICATE_CORE_KEYS) {
+    const oldVal = String(previous[key] ?? '');
+    const newVal = String(next[key] ?? '');
+    if (oldVal !== newVal) {
+      diffs.push({
+        field: key,
+        oldValue: oldVal,
+        newValue: newVal,
+      });
+    }
+  }
+  return diffs;
+}
+
 export function computeChangedCertificateFields(
   previous: CertificateCoreFields,
   next: CertificateCoreFields
 ): string[] {
-  const keys: Array<keyof CertificateCoreFields> = [
-    'ownerName',
-    'ownerAddress',
-    'idProofType',
-    'idProofNumber',
-    'vehicleRegNumber',
-    'make',
-    'model',
-    'manufactureYear',
-    'chassisNumber',
-    'engineNumber',
-    'unhideChassisEngine',
-    'rtoAuthority',
-    'issueDate',
-    'handoverDate',
-    'facilityName',
-    'facilityAddress',
-    'remarks',
-  ];
-  const changed: string[] = [];
-  for (const key of keys) {
-    const prevVal = previous[key] ?? '';
-    const nextVal = next[key] ?? '';
-    if (String(prevVal) !== String(nextVal)) {
-      changed.push(key);
-    }
-  }
-  return changed;
+  return computeCertificateFieldDiffs(previous, next).map((d) => d.field);
 }
 
 /**
@@ -77,23 +92,41 @@ export async function runReadOnlyIntegrityAudit(
   store: RegistryStore
 ): Promise<DatabaseIntegrityReport> {
   const auditedAt = new Date().toISOString();
-  const [probe, certs, reserved, backups, auditLogs, systemErrors] = await Promise.all([
-    store.ping(),
-    store.getAllCertificates(),
-    store.getAllReservedNumbers(),
-    store.listBackups(),
-    store.getAuditLogs(500),
-    store.getSystemErrors(200),
-  ]);
+  const [probe, certs, reserved, vehicleRegRecords, backups, auditLogs, systemErrors] =
+    await Promise.all([
+      store.ping(),
+      store.getAllCertificates(),
+      store.getAllReservedNumbers(),
+      store.getAllVehicleRegistrationRecords().catch(() => []),
+      store.listBackups(),
+      store.getAuditLogs(500),
+      store.getSystemErrors(200),
+    ]);
 
   const discrepancies: IntegrityDiscrepancy[] = [];
   const seenCertNumbers = new Map<string, string>();
   const seenRegNumbers = new Map<string, string>();
+  const seenVehicleRegs = new Map<string, CertificateRecord>();
+  const uniqueVehicleRegSet = new Set<string>();
   const reservedCertSet = new Set(
     reserved.certNumbers.map((r) => r.certificateNumber.trim().toUpperCase())
   );
   const reservedRegSet = new Set(
     reserved.regNumbers.map((r) => r.scrappingRegNumber.trim().toUpperCase())
+  );
+  const vehicleRegRegistryMap = new Map(
+    vehicleRegRecords.map((r) => [
+      normalizeVehicleRegNumber(r.normalizedRegNumber || r.displayRegNumber),
+      r,
+    ])
+  );
+  const auditCertificateIds = new Set(
+    auditLogs.map((l) => l.certificateId).filter((id): id is string => Boolean(id))
+  );
+  const auditCertificateNumbers = new Set(
+    auditLogs
+      .map((l) => l.certificateNumber?.trim().toUpperCase())
+      .filter((num): num is string => Boolean(num))
   );
 
   let parivahanCertificates = 0;
@@ -103,6 +136,7 @@ export async function runReadOnlyIntegrityAudit(
   let cancelledCertificates = 0;
   let modifiedCertificates = 0;
   let integrityMismatches = 0;
+  let duplicateWarnings = 0;
   let missingDrivePdfs = 0;
 
   for (const cert of certs) {
@@ -153,12 +187,19 @@ export async function runReadOnlyIntegrityAudit(
 
     const normalizedCertNo = (cert.certificateNumber || '').trim().toUpperCase();
     const normalizedRegNo = (cert.scrappingRegNumber || '').trim().toUpperCase();
+    const normalizedVehReg =
+      cert.normalizedVehicleRegNumber || normalizeVehicleRegNumber(cert.vehicleRegNumber);
+
+    if (normalizedVehReg) {
+      uniqueVehicleRegSet.add(normalizedVehReg);
+    }
 
     // 2. Duplicate certificate & scrapping reg number detection
     if (normalizedCertNo) {
       const existingOwnerId = seenCertNumbers.get(normalizedCertNo);
       if (existingOwnerId) {
         integrityMismatches++;
+        duplicateWarnings++;
         discrepancies.push({
           severity: 'CRITICAL',
           code: 'DUPLICATE_CERTIFICATE_NUMBER',
@@ -175,6 +216,7 @@ export async function runReadOnlyIntegrityAudit(
       const existingRegOwnerId = seenRegNumbers.get(normalizedRegNo);
       if (existingRegOwnerId) {
         integrityMismatches++;
+        duplicateWarnings++;
         discrepancies.push({
           severity: 'CRITICAL',
           code: 'DUPLICATE_SCRAPPING_REG_NUMBER',
@@ -184,6 +226,65 @@ export async function runReadOnlyIntegrityAudit(
         });
       } else {
         seenRegNumbers.set(normalizedRegNo, cert.id);
+      }
+    }
+
+    // 2B. Duplicate vehicle registration number detection
+    if (normalizedVehReg) {
+      const priorCert = seenVehicleRegs.get(normalizedVehReg);
+      if (priorCert) {
+        const isAuthorizedException = Boolean(
+          cert.duplicateOverrideReason && cert.duplicateOverrideApprovedBy
+        );
+        duplicateWarnings++;
+        discrepancies.push({
+          severity: isAuthorizedException ? 'WARNING' : 'WARNING',
+          code: 'DUPLICATE_VEHICLE_REG_NUMBER',
+          certificateId: cert.id,
+          certificateNumber: normalizedCertNo,
+          message: isAuthorizedException
+            ? `Vehicle registration ${cert.vehicleRegNumber} also appears on ${priorCert.certificateNumber} (owner-authorized exception approved by ${cert.duplicateOverrideApprovedBy}).`
+            : `Duplicate vehicle registration number ${cert.vehicleRegNumber} detected across ${priorCert.certificateNumber} and ${normalizedCertNo}.`,
+          details: isAuthorizedException
+            ? `Exception reason: ${cert.duplicateOverrideReason}`
+            : `Owners: "${priorCert.ownerName}" vs "${cert.ownerName}"`,
+        });
+      } else {
+        seenVehicleRegs.set(normalizedVehReg, cert);
+      }
+    }
+
+    // 2C. Customer-to-certificate & registration-registry identity cross-check
+    if (cert.originalRecord) {
+      if (
+        cert.originalRecord.certificateNumber.trim().toUpperCase() !== normalizedCertNo ||
+        cert.originalRecord.brand !== brand
+      ) {
+        integrityMismatches++;
+        discrepancies.push({
+          severity: 'CRITICAL',
+          code: 'CUSTOMER_CERTIFICATE_MISMATCH',
+          certificateId: cert.id,
+          certificateNumber: normalizedCertNo,
+          message: `Certificate ${normalizedCertNo} does not match its immutable originalRecord identity (${cert.originalRecord.certificateNumber} / ${cert.originalRecord.brand}).`,
+        });
+      }
+    }
+    if (normalizedVehReg) {
+      const regEntry = vehicleRegRegistryMap.get(normalizedVehReg);
+      if (regEntry) {
+        const pointsToThis =
+          regEntry.certificateId === cert.id ||
+          (regEntry.exceptionCertificateIds ?? []).includes(cert.id);
+        if (!pointsToThis && !cert.duplicateOverrideReason) {
+          discrepancies.push({
+            severity: 'WARNING',
+            code: 'CUSTOMER_CERTIFICATE_MISMATCH',
+            certificateId: cert.id,
+            certificateNumber: normalizedCertNo,
+            message: `Vehicle registration registry entry for ${cert.vehicleRegNumber} points to ${regEntry.certificateNumber} (${regEntry.ownerName}), not ${normalizedCertNo} (${cert.ownerName}).`,
+          });
+        }
       }
     }
 
@@ -264,9 +365,30 @@ export async function runReadOnlyIntegrityAudit(
         details: cert.driveLastError,
       });
     }
+
+    // 8. Missing audit history detection (when audit window contains fewer than 500 entries)
+    if (
+      auditLogs.length > 0 &&
+      auditLogs.length < 500 &&
+      !auditCertificateIds.has(cert.id) &&
+      !auditCertificateNumbers.has(normalizedCertNo)
+    ) {
+      discrepancies.push({
+        severity: 'WARNING',
+        code: 'MISSING_AUDIT_HISTORY',
+        certificateId: cert.id,
+        certificateNumber: normalizedCertNo,
+        message: `No matching audit log entry found for certificate ${normalizedCertNo} (${cert.id}).`,
+      });
+    }
   }
 
-  // 8. Compare counts against audit logs & failed issuance tracking
+  for (const r of vehicleRegRecords) {
+    const key = normalizeVehicleRegNumber(r.normalizedRegNumber || r.displayRegNumber);
+    if (key) uniqueVehicleRegSet.add(key);
+  }
+
+  // 9. Compare counts against audit logs & failed issuance tracking
   const failedIssuanceFromAudit = auditLogs.filter(
     (l) => l.action === 'CERTIFICATE_ISSUANCE_FAILED'
   ).length;
@@ -322,7 +444,7 @@ export async function runReadOnlyIntegrityAudit(
     readOnly: true,
     healthy,
     storageMode: store.mode,
-    firestoreConnected: store.mode === 'firestore' ? probe.ok : probe.ok,
+    firestoreConnected: probe.ok,
     firestoreProjectId: store.projectId,
     firestoreDatabaseId: store.databaseId,
     counts: {
@@ -332,11 +454,13 @@ export async function runReadOnlyIntegrityAudit(
       activeCertificates,
       archivedCertificates,
       cancelledCertificates,
+      uniqueVehicleRegNumbers: uniqueVehicleRegSet.size,
       reservedCertNumbers: reserved.certNumbers.length,
       reservedRegNumbers: reserved.regNumbers.length,
       failedIssuanceAttempts,
       modifiedCertificates,
       integrityMismatches,
+      duplicateWarnings,
       missingDrivePdfs,
     },
     auditComparison: {
@@ -359,15 +483,17 @@ export async function runReadOnlyIntegrityAudit(
       managedScheduledBackupsRequireBlaze: true,
       pitrRequiresBlaze: true,
       activeProtectionStrategy:
-        'Verified daily automated backups via Vercel Cron (/api/cron/backup) + chunked gzipped SHA-256 Firestore snapshots + owner JSON export & isolated staging restore verification (compatible with Firebase Spark free plan without upgrading billing).',
+        'Verified daily automated backups via Vercel Cron (/api/cron/backup) + chunked gzipped SHA-256 Firestore snapshots (covering certificates, numbering ledgers, vehicle registration registry, version history, audit logs, and PDF references) + owner JSON export & isolated 6-dimension staging restore verification (compatible with Firebase Spark free plan without upgrading billing).',
     },
   };
 }
 
 /**
- * Restores a backup snapshot into a completely isolated ephemeral staging database
- * and runs a full read-only integrity audit on the restored staging data BEFORE
- * any production recovery is permitted. Never modifies production data.
+ * Restores a backup snapshot into a completely isolated ephemeral staging database,
+ * runs a full read-only integrity audit, and compares live vs staging across all 6
+ * mandatory dimensions (document counts, certificate numbers, registration numbers,
+ * brand identities, integrity hashes, and historical versions) BEFORE any production
+ * recovery is permitted. Never modifies production data.
  */
 export async function verifyBackupInStaging(
   productionStore: RegistryStore,
@@ -376,9 +502,11 @@ export async function verifyBackupInStaging(
   const verifiedAt = new Date().toISOString();
   const warnings: string[] = [];
 
-  const [downloaded, allBackups] = await Promise.all([
+  const [downloaded, allBackups, liveCerts, liveVersions] = await Promise.all([
     productionStore.getBackupDownload(backupId),
     productionStore.listBackups(),
+    productionStore.getAllCertificates(),
+    productionStore.getAllCertificateVersions().catch(() => []),
   ]);
 
   const meta = allBackups.find((b) => b.id === backupId);
@@ -396,7 +524,83 @@ export async function verifyBackupInStaging(
   const { restoredCount } = stagingStore.importBackupIntoStaging(downloaded.payloadJson);
 
   // Run full read-only integrity audit inside staging
-  const stagingAudit = await runReadOnlyIntegrityAudit(stagingStore);
+  const [stagingAudit, stagingCerts, stagingVersions] = await Promise.all([
+    runReadOnlyIntegrityAudit(stagingStore),
+    stagingStore.getAllCertificates(),
+    stagingStore.getAllCertificateVersions(),
+  ]);
+
+  // 6-dimension comparison: live vs staging
+  const liveByCertNo = new Map(
+    liveCerts.map((c) => [c.certificateNumber.trim().toUpperCase(), c])
+  );
+  const stagingByCertNo = new Map(
+    stagingCerts.map((c) => [c.certificateNumber.trim().toUpperCase(), c])
+  );
+
+  let missingCertificateNumbersInStaging = 0;
+  let extraCertificateNumbersInStaging = 0;
+  let brandIdentityMismatches = 0;
+  let integrityHashMismatches = 0;
+
+  for (const [certNo, liveCert] of liveByCertNo) {
+    const stagingCert = stagingByCertNo.get(certNo);
+    if (!stagingCert) {
+      missingCertificateNumbersInStaging++;
+    } else {
+      if (resolveCertificateBrand(liveCert) !== resolveCertificateBrand(stagingCert)) {
+        brandIdentityMismatches++;
+      }
+      if (liveCert.canonicalHash !== stagingCert.canonicalHash) {
+        integrityHashMismatches++;
+      }
+    }
+  }
+  for (const certNo of stagingByCertNo.keys()) {
+    if (!liveByCertNo.has(certNo)) {
+      extraCertificateNumbersInStaging++;
+    }
+  }
+
+  const liveRegSet = new Set(
+    liveCerts
+      .map((c) => c.normalizedVehicleRegNumber || normalizeVehicleRegNumber(c.vehicleRegNumber))
+      .filter(Boolean)
+  );
+  const stagingRegSet = new Set(
+    stagingCerts
+      .map((c) => c.normalizedVehicleRegNumber || normalizeVehicleRegNumber(c.vehicleRegNumber))
+      .filter(Boolean)
+  );
+
+  const liveHistoricalVersionCount =
+    liveVersions.length > 0
+      ? liveVersions.length
+      : liveCerts.reduce((sum, c) => sum + (c.versionHistory?.length ?? 0), 0);
+  const stagingHistoricalVersionCount =
+    stagingVersions.length > 0
+      ? stagingVersions.length
+      : stagingCerts.reduce((sum, c) => sum + (c.versionHistory?.length ?? 0), 0);
+
+  const comparisonWithLive: StagingRestoreComparison = {
+    documentCountsMatch: liveCerts.length === stagingCerts.length,
+    liveDocumentCount: liveCerts.length,
+    stagingDocumentCount: stagingCerts.length,
+    certificateNumbersMatch:
+      missingCertificateNumbersInStaging === 0 && extraCertificateNumbersInStaging === 0,
+    missingCertificateNumbersInStaging,
+    extraCertificateNumbersInStaging,
+    registrationNumbersMatch: liveRegSet.size === stagingRegSet.size,
+    liveUniqueRegistrationCount: liveRegSet.size,
+    stagingUniqueRegistrationCount: stagingRegSet.size,
+    brandIdentitiesMatch: brandIdentityMismatches === 0,
+    brandIdentityMismatches,
+    integrityHashesMatch: integrityHashMismatches === 0,
+    integrityHashMismatches,
+    historicalVersionsMatch: liveHistoricalVersionCount === stagingHistoricalVersionCount,
+    liveHistoricalVersionCount,
+    stagingHistoricalVersionCount,
+  };
 
   if (meta && restoredCount !== meta.certificateCount) {
     warnings.push(
@@ -406,6 +610,16 @@ export async function verifyBackupInStaging(
   if (stagingAudit.counts.integrityMismatches > 0) {
     warnings.push(
       `Staging integrity audit detected ${stagingAudit.counts.integrityMismatches} integrity mismatch(es).`
+    );
+  }
+  if (brandIdentityMismatches > 0) {
+    warnings.push(
+      `Staging comparison detected ${brandIdentityMismatches} brand identity mismatch(es) against live records.`
+    );
+  }
+  if (missingCertificateNumbersInStaging > 0) {
+    warnings.push(
+      `${missingCertificateNumbersInStaging} certificate number(s) exist in live Firestore that were issued after this backup snapshot.`
     );
   }
 
@@ -429,8 +643,11 @@ export async function verifyBackupInStaging(
     stagingActiveCount: stagingAudit.counts.activeCertificates,
     stagingArchivedCount: stagingAudit.counts.archivedCertificates,
     stagingReservedCertCount: stagingAudit.counts.reservedCertNumbers,
+    stagingUniqueVehicleRegCount: stagingAudit.counts.uniqueVehicleRegNumbers,
+    stagingHistoricalVersionCount,
     stagingIntegrityHealthy,
     stagingIntegrityMismatches: stagingAudit.counts.integrityMismatches,
+    comparisonWithLive,
     safeForProductionRecovery,
     warnings,
     discrepancies: relevantDiscrepancies,

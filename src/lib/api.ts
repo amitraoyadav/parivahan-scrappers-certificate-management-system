@@ -1,4 +1,5 @@
 import type {
+  AdminConfigHealth,
   AuditLogEntry,
   AuthStatusResponse,
   BackupDryRunResult,
@@ -12,6 +13,7 @@ import type {
   DashboardStats,
   DatabaseIntegrityReport,
   DriveSyncLog,
+  DuplicateRegistrationMatch,
   OriginalCertificateSnapshot,
   PublicVerificationResult,
   SessionInfo,
@@ -35,10 +37,12 @@ export function setMemoryScrapRouteToken(token: string | null): void {
 export class ApiError extends Error {
   status: number;
   code?: string;
-  constructor(message: string, status: number, code?: string) {
+  details?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -109,7 +113,7 @@ async function apiRequestOnce<T>(
         ? parsed.error
         : `Request failed with status ${res.status}`;
     const code = typeof parsed.code === 'string' ? parsed.code : undefined;
-    throw new ApiError(msg, res.status, code);
+    throw new ApiError(msg, res.status, code, parsed);
   }
 
   return parsed as T;
@@ -220,17 +224,63 @@ export const api = {
     }
   },
 
-  // Public Verification (never throws on 404 — returns structured verification result)
+  // Public Verification (never throws on 404/503/network outage — returns structured verification result)
   async verifyPublicCertificate(
     certificateNumber: string,
     token?: string
   ): Promise<PublicVerificationResult> {
-    const qs = new URLSearchParams({ certificateNumber: certificateNumber.trim() });
+    const trimmed = certificateNumber.trim();
+    const qs = new URLSearchParams({ certificateNumber: trimmed });
     if (token?.trim()) qs.set('token', token.trim());
-    const res = await fetch(`/api/verify?${qs.toString()}`, {
-      headers: { 'X-Requested-With': 'XMLHttpRequest' },
-    });
-    return (await res.json()) as PublicVerificationResult;
+    try {
+      const res = await fetch(`/api/verify?${qs.toString()}`, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      const text = await res.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as PublicVerificationResult;
+          if (res.status >= 500 && !parsed.unavailable) {
+            return {
+              ...parsed,
+              found: false,
+              verified: false,
+              unavailable: true,
+              integrityMatch: false,
+              message:
+                parsed.message ||
+                'VERIFICATION TEMPORARILY UNAVAILABLE — Unable to reach the authoritative certificate database.',
+            };
+          }
+          return parsed;
+        } catch {
+          // non-JSON server outage response
+        }
+      }
+      return {
+        found: false,
+        verified: false,
+        unavailable: true,
+        integrityMatch: false,
+        tokenMatch: null,
+        certificateNumber: trimmed.toUpperCase(),
+        checkedAt: new Date().toISOString(),
+        message:
+          'VERIFICATION TEMPORARILY UNAVAILABLE — Unable to reach the authoritative certificate database. Please retry shortly.',
+      };
+    } catch {
+      return {
+        found: false,
+        verified: false,
+        unavailable: true,
+        integrityMatch: false,
+        tokenMatch: null,
+        certificateNumber: trimmed.toUpperCase(),
+        checkedAt: new Date().toISOString(),
+        message:
+          'VERIFICATION TEMPORARILY UNAVAILABLE — Network or database connectivity error. Verification cannot be confirmed right now.',
+      };
+    }
   },
 
   // Maker & Issuance
@@ -243,6 +293,19 @@ export const api = {
     if (brand !== 'parivahan') qs.set('brand', brand);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiRequest<CandidateNumbers>(`/api/certificates/next-numbers${suffix}`);
+  },
+
+  checkVehicleRegistration(vehicleRegNumber: string): Promise<{
+    duplicate: boolean;
+    normalizedRegNumber: string;
+    match: DuplicateRegistrationMatch | null;
+  }> {
+    const qs = new URLSearchParams({ vehicleRegNumber: vehicleRegNumber.trim() });
+    return apiRequest(`/api/certificates/check-registration?${qs.toString()}`);
+  },
+
+  getCertificateById(id: string): Promise<{ certificate: CertificateRecord }> {
+    return apiRequest(`/api/certificates/${encodeURIComponent(id)}`);
   },
 
   reportPdfFailure(certificateId: string, reason: string): Promise<{ logged: boolean }> {
@@ -553,6 +616,10 @@ export const api = {
     driveLogs: DriveSyncLog[];
   }> {
     return apiRequest('/api/admin/health');
+  },
+
+  getAdminConfigHealth(): Promise<AdminConfigHealth> {
+    return apiRequest<AdminConfigHealth>('/api/admin/config-health');
   },
 
   retryDriveSync(id: string): Promise<{ queued: boolean; certificateNumber: string }> {

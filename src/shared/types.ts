@@ -47,6 +47,54 @@ export interface OriginalCertificateSnapshot {
   data: CertificateCoreFields;
 }
 
+export interface CertificateFieldDiff {
+  field: string;
+  oldValue: string;
+  newValue: string;
+}
+
+export interface CertificatePdfVersionRef {
+  version: number;
+  storagePath: string;
+  generatedAt: string;
+  canonicalHash: string;
+  driveFileId?: string;
+}
+
+export interface VehicleRegistrationRegistryRecord {
+  normalizedRegNumber: string;
+  displayRegNumber: string;
+  certificateId: string;
+  certificateNumber: string;
+  brand: CertificateBrand;
+  ownerName: string;
+  issueDate: string;
+  registeredAt: string;
+  exceptionCertificateIds?: string[];
+  exceptionHistory?: Array<{
+    certificateId: string;
+    certificateNumber: string;
+    brand: CertificateBrand;
+    ownerName: string;
+    approvedBy: string;
+    reason: string;
+    approvedAt: string;
+  }>;
+}
+
+export interface DuplicateRegistrationMatch {
+  normalizedRegNumber: string;
+  displayRegNumber: string;
+  existingCertificateId: string;
+  existingCertificateNumber: string;
+  existingBrand: CertificateBrand;
+  existingOwnerName: string;
+  existingVehicleSummary: string;
+  existingIssueDate: string;
+  existingStatus: CertificateStatus;
+  source: 'vehicle_registration_registry' | 'historical_certificates';
+}
+
 export interface CertificateVersionSnapshot {
   version: number;
   editedAt: string;
@@ -54,6 +102,7 @@ export interface CertificateVersionSnapshot {
   actorRole?: UserRole;
   reason: string;
   changedFields?: string[];
+  fieldDiffs?: CertificateFieldDiff[];
   previousCanonicalHash: string;
   newCanonicalHash?: string;
   previousData: CertificateCoreFields;
@@ -71,8 +120,10 @@ export interface CertificateVersionDocument {
   event: 'ISSUED' | 'MODIFIED' | 'CANCELLED' | 'ARCHIVED' | 'RESTORED';
   reason?: string;
   changedFields: string[];
+  fieldDiffs?: CertificateFieldDiff[];
   previousCanonicalHash?: string;
   canonicalHash: string;
+  pdfStoragePath?: string;
   data: CertificateCoreFields;
 }
 
@@ -96,6 +147,7 @@ export interface CertificateRecord {
 
   // Vehicle Particulars
   vehicleRegNumber: string; // RC Number / Vehicle Number
+  normalizedVehicleRegNumber?: string;
   make: string;
   model: string;
   manufactureYear: number;
@@ -113,6 +165,17 @@ export interface CertificateRecord {
   // Cryptographic & Integrity Fields
   qrToken: string;
   canonicalHash: string;
+
+  // Immutable PDF Storage Reference (anchored to certificate ID + version)
+  pdfStoragePath?: string;
+  pdfVersions?: CertificatePdfVersionRef[];
+
+  // Optional Owner-Authorized Duplicate Registration Exception Metadata
+  duplicateOverrideOfCertificateId?: string;
+  duplicateOverrideOfCertificateNumber?: string;
+  duplicateOverrideReason?: string;
+  duplicateOverrideApprovedBy?: string;
+  duplicateOverrideApprovedAt?: string;
 
   // Lifecycle & Governance Metadata
   createdAt: string;
@@ -154,11 +217,18 @@ export interface CreateCertificateInput {
   unhideChassisEngine?: boolean;
   rtoAuthority?: string;
   remarks?: string;
+  // Separate Owner-Authorized Exception Workflow fields (never used during automatic issuance)
+  duplicateOverride?: {
+    ownerPassword: string;
+    reason: string;
+    acknowledgedCertificateNumber: string;
+  };
 }
 
 export interface PublicVerificationResult {
   found: boolean;
   verified: boolean;
+  unavailable?: boolean;
   integrityMatch: boolean;
   tokenMatch: boolean | null;
   status?: CertificateStatus;
@@ -183,6 +253,8 @@ export interface PublicVerificationResult {
   originalIssuedAt?: string;
   lastModifiedAt?: string;
   versionHistoryCount?: number;
+  archivedAt?: string;
+  archiveReason?: string;
   cancelledAt?: string;
   cancelReason?: string;
   checkedAt: string;
@@ -203,6 +275,8 @@ export interface AuditLogEntry {
     | 'LOGOUT'
     | 'CERTIFICATE_CREATED'
     | 'CERTIFICATE_ISSUANCE_FAILED'
+    | 'DUPLICATE_REG_BLOCKED'
+    | 'DUPLICATE_REG_OVERRIDE_APPROVED'
     | 'CERTIFICATE_EDITED'
     | 'CERTIFICATE_CANCELLED'
     | 'CERTIFICATE_SOFT_DELETED'
@@ -227,6 +301,7 @@ export interface AuditLogEntry {
   reason?: string;
   ipAddress?: string;
   metadata?: Record<string, string | number | boolean>;
+  fieldDiffs?: CertificateFieldDiff[];
 }
 
 export interface BackupSnapshot {
@@ -263,12 +338,16 @@ export interface IntegrityDiscrepancy {
   code:
     | 'DUPLICATE_CERTIFICATE_NUMBER'
     | 'DUPLICATE_SCRAPPING_REG_NUMBER'
+    | 'DUPLICATE_VEHICLE_REG_NUMBER'
+    | 'CUSTOMER_CERTIFICATE_MISMATCH'
     | 'BRAND_PREFIX_MISMATCH'
     | 'MISSING_REQUIRED_FIELD'
     | 'SHA256_HASH_MISMATCH'
     | 'MISSING_RESERVED_CERT_NUMBER'
     | 'MISSING_RESERVED_REG_NUMBER'
+    | 'MISSING_VEHICLE_REG_REGISTRY_ENTRY'
     | 'MISSING_DRIVE_PDF'
+    | 'MISSING_AUDIT_HISTORY'
     | 'VERSION_HISTORY_MISMATCH'
     | 'COUNT_AUDIT_DISCREPANCY'
     | 'BACKUP_UNVERIFIED_OR_MISSING';
@@ -293,11 +372,13 @@ export interface DatabaseIntegrityReport {
     activeCertificates: number;
     archivedCertificates: number;
     cancelledCertificates: number;
+    uniqueVehicleRegNumbers: number;
     reservedCertNumbers: number;
     reservedRegNumbers: number;
     failedIssuanceAttempts: number;
     modifiedCertificates: number;
     integrityMismatches: number;
+    duplicateWarnings: number;
     missingDrivePdfs: number;
   };
   auditComparison: {
@@ -323,6 +404,25 @@ export interface DatabaseIntegrityReport {
   };
 }
 
+export interface StagingRestoreComparison {
+  documentCountsMatch: boolean;
+  liveDocumentCount: number;
+  stagingDocumentCount: number;
+  certificateNumbersMatch: boolean;
+  missingCertificateNumbersInStaging: number;
+  extraCertificateNumbersInStaging: number;
+  registrationNumbersMatch: boolean;
+  liveUniqueRegistrationCount: number;
+  stagingUniqueRegistrationCount: number;
+  brandIdentitiesMatch: boolean;
+  brandIdentityMismatches: number;
+  integrityHashesMatch: boolean;
+  integrityHashMismatches: number;
+  historicalVersionsMatch: boolean;
+  liveHistoricalVersionCount: number;
+  stagingHistoricalVersionCount: number;
+}
+
 export interface StagingRestoreVerificationResult {
   backupId: string;
   verifiedAt: string;
@@ -334,8 +434,11 @@ export interface StagingRestoreVerificationResult {
   stagingActiveCount: number;
   stagingArchivedCount: number;
   stagingReservedCertCount: number;
+  stagingUniqueVehicleRegCount: number;
+  stagingHistoricalVersionCount: number;
   stagingIntegrityHealthy: boolean;
   stagingIntegrityMismatches: number;
+  comparisonWithLive?: StagingRestoreComparison;
   safeForProductionRecovery: boolean;
   warnings: string[];
   discrepancies: IntegrityDiscrepancy[];
@@ -397,6 +500,47 @@ export interface DashboardStats {
   storageMode: 'firestore' | 'staging_memory' | 'firestore_unconfigured';
 }
 
+export interface AdminConfigHealth {
+  checkedAt: string;
+  deploymentContext: 'vercel_production' | 'vercel_preview' | 'local_or_custom';
+  mainAdminCredentialSource: {
+    status: 'configured' | 'missing';
+    authoritativeSource:
+      | 'firestore_admins_primary_credentials'
+      | 'env_bootstrap_pending'
+      | 'unconfigured';
+    mainAdminEnvVarSet: boolean;
+    protectedEnvVarSet: boolean;
+    staleEnvVarsIgnored: boolean;
+  };
+  mainAdminHashFormat: {
+    status: 'valid' | 'invalid' | 'missing';
+    reason?: string;
+  };
+  protectedActionHashFormat: {
+    status: 'valid' | 'invalid' | 'missing';
+    reason?: string;
+  };
+  scrapRoutePin: {
+    status: 'configured' | 'missing' | 'invalid_format';
+    sourceEnvVar: 'SCRAP_ROUTE_PIN' | 'SCRAP_ROUTE_PIN_HASH' | null;
+    mode: 'plaintext' | 'scrypt' | null;
+    reason?: string;
+  };
+  sessionSigningSecret: {
+    status: 'configured' | 'missing';
+    activeFallback: 'none' | 'firebase_service_account_hmac' | 'ephemeral_dev_only';
+  };
+  firebaseConnection: {
+    status: 'connected' | 'failed';
+    storageMode: 'firestore' | 'staging_memory' | 'firestore_unconfigured';
+    projectId: string | null;
+    databaseId: string | null;
+    latencyMs: number;
+    message: string;
+  };
+}
+
 export interface AuthStatusResponse {
   requiresBootstrap: boolean;
   envConfigured: boolean;
@@ -406,6 +550,7 @@ export interface AuthStatusResponse {
   firestoreDatabaseId: string | null;
   session: SessionInfo | null;
   scrapRoutePinConfigured?: boolean;
+  scrapRoutePinStatus?: 'configured' | 'missing' | 'invalid_format';
   scrapRouteAuthorized?: boolean;
   facilityName: string;
   publicDomain: string;

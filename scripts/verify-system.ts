@@ -561,7 +561,13 @@ async function runTests(): Promise<void> {
       '✓ 27. Scrap Route PIN env normalization (quotes/whitespace/BOM/escaped newlines), plaintext & scrypt support, SCRAP_ROUTE_PIN precedence, full-session persistence, unauthorized blocking & end-to-end issuance verified'
     );
 
-    console.log('\nALL 27 ISOLATED STAGING, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
+    // 28. Permanent Certificate Registry — All 20 Mandatory Section 12 Safeguards in Isolated Staging
+    await runPermanentRegistryTwentyScenariosTest();
+    console.log(
+      '✓ 28. Permanent Certificate Registry (all 20 mandatory Section 12 tests: 20-cert non-contamination, duplicate reg blocking & owner exception, concurrency, reload persistence, active/archived/modified/not-found/503 verification, field diffs, archive vs permanent delete, PDF identity validation, write/backup failure safety, 6-dimension staging restore & read-only integrity audit) verified'
+    );
+
+    console.log('\nALL 28 ISOLATED STAGING, PERMANENT REGISTRY, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -1588,9 +1594,10 @@ async function runMakerEditDeleteAndVerifyTests(): Promise<void> {
     const verifyDeleted = await callApi(
       `/api/verify?certificateNumber=${encodeURIComponent(String(recentNoRtoCert.certificateNumber))}`
     );
-    assert.equal(verifyDeleted.status, 404);
-    assert.equal(verifyDeleted.json.found, false);
-    assert.equal(verifyDeleted.json.verified, false);
+    assert.equal(verifyDeleted.status, 200);
+    assert.equal(verifyDeleted.json.found, true, 'Archived certificate remains publicly searchable');
+    assert.equal(verifyDeleted.json.verified, false, 'Archived certificate must NEVER return VERIFIED');
+    assert.equal(verifyDeleted.json.status, 'SOFT_DELETED', 'Archived status must be clearly identified');
 
     // Verify audit logs captured both CERTIFICATE_EDITED and CERTIFICATE_SOFT_DELETED
     const auditLogs = await callApi('/api/admin/audit-logs?limit=25', { token: adminToken });
@@ -3373,8 +3380,13 @@ async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<vo
     assert.equal(psCreate.status, 201);
     assert.ok(String((psCreate.json.certificate as Record<string, unknown>).certificateNumber).startsWith('PS/'));
 
-    // 6. Test scrypt$ hash mode in SCRAP_ROUTE_PIN + malformed scrypt$ error handling
+    // 6. Test scrypt$ hash mode in SCRAP_ROUTE_PIN + malformed scrypt$ error handling + escaped scrypt\$ support
     process.env.SCRAP_ROUTE_PIN = 'scrypt$bad_salt$invalid';
+    const invalidStatus = await reqJson('/api/auth/status');
+    assert.equal(invalidStatus.status, 200);
+    assert.equal(invalidStatus.json.scrapRoutePinStatus, 'invalid_format');
+    assert.equal(invalidStatus.json.scrapRoutePinConfigured, false);
+
     const invalidHashRes = await reqJson('/api/auth/scrap-route/verify-pin', {
       method: 'POST',
       token: makerToken,
@@ -3383,7 +3395,17 @@ async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<vo
     assert.equal(invalidHashRes.status, 500);
     assert.equal(invalidHashRes.json.code, 'SCRAP_ROUTE_PIN_INVALID_CONFIG');
 
-    process.env.SCRAP_ROUTE_PIN = hashPassword(runtimePinStr);
+    const validScryptPinHash = hashPassword(runtimePinStr);
+    process.env.SCRAP_ROUTE_PIN = validScryptPinHash.replace(/\$/g, '\\$');
+    const escapedScryptOk = await reqJson('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      token: makerToken,
+      body: { pin: `  ${runtimePinStr}  ` },
+    });
+    assert.equal(escapedScryptOk.status, 200);
+    assert.equal(escapedScryptOk.json.authorized, true);
+
+    process.env.SCRAP_ROUTE_PIN = validScryptPinHash;
     const scryptOk = await reqJson('/api/auth/scrap-route/verify-pin', {
       method: 'POST',
       token: makerToken,
@@ -3392,7 +3414,13 @@ async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<vo
     assert.equal(scryptOk.status, 200);
     assert.equal(scryptOk.json.authorized, true);
 
-    // 7. Logout revokes Maker session and Scrap Route authorization
+    // 7. Owner-only /api/admin/config-health RBAC & secret-free verification
+    const unauthHealth = await reqJson('/api/admin/config-health');
+    assert.equal(unauthHealth.status, 401, 'Unauthenticated /api/admin/config-health must be 401');
+    const makerHealth = await reqJson('/api/admin/config-health', { token: makerToken });
+    assert.equal(makerHealth.status, 403, 'Maker must be blocked (403) from /api/admin/config-health');
+
+    // 8. Logout revokes Maker session and Scrap Route authorization
     const logoutRes = await reqJson('/api/auth/logout', {
       method: 'POST',
       cookie: `${sessionCookie}; ${srCookie}`,
@@ -3404,14 +3432,35 @@ async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<vo
     });
     assert.equal(afterLogout.status, 401);
 
-    // 8. Main Core Admin unlock remains completely unaffected
+    // 9. Main Core Admin unlock remains completely unaffected & can read secret-free /api/admin/config-health
     const adminUnlock = await reqJson('/api/auth/admin-unlock', {
       method: 'POST',
       body: { password: adminPass },
     });
     assert.equal(adminUnlock.status, 200);
+    const adminToken = String(adminUnlock.json.token);
 
-    // 9. Verify no PIN value ever leaked to server diagnostic logs
+    const adminConfigHealth = await reqJson('/api/admin/config-health', { token: adminToken });
+    assert.equal(adminConfigHealth.status, 200);
+    const ch = adminConfigHealth.json as Record<string, Record<string, unknown>>;
+    assert.equal(ch.mainAdminCredentialSource.status, 'configured');
+    assert.equal(ch.mainAdminHashFormat.status, 'valid');
+    assert.equal(ch.scrapRoutePin.status, 'configured');
+    assert.equal(ch.scrapRoutePin.sourceEnvVar, 'SCRAP_ROUTE_PIN');
+    assert.equal(ch.scrapRoutePin.mode, 'scrypt');
+    assert.ok(
+      ch.sessionSigningSecret.status === 'configured' || ch.sessionSigningSecret.status === 'missing'
+    );
+    assert.ok(
+      ch.firebaseConnection.status === 'connected' || ch.firebaseConnection.status === 'failed'
+    );
+
+    const serializedHealth = JSON.stringify(adminConfigHealth.json);
+    assert.equal(serializedHealth.includes(runtimePinStr), false, 'config-health must never leak PIN');
+    assert.equal(serializedHealth.includes(adminPass), false, 'config-health must never leak Main Admin password');
+    assert.equal(serializedHealth.includes('scrypt$'), false, 'config-health must never leak any scrypt hash');
+
+    // 10. Verify no PIN value ever leaked to server diagnostic logs
     assert.equal(
       capturedLogs.some((line) => line.includes(runtimePinStr)),
       false,
@@ -3419,6 +3468,680 @@ async function runScrapRoutePinHardeningAndSessionPersistenceTests(): Promise<vo
     );
   } finally {
     console.warn = origWarn;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearAllAuthFailures();
+    resetStoreForTesting();
+  }
+}
+
+async function runPermanentRegistryTwentyScenariosTest(): Promise<void> {
+  const crypto = await import('node:crypto');
+  const { getStore, resetStoreForTesting } = await import('../src/server/store.js');
+  const { hashPassword, normalizeVehicleRegNumber } = await import('../src/server/crypto.js');
+  const { runReadOnlyIntegrityAudit, verifyBackupInStaging } = await import(
+    '../src/server/integrity.js'
+  );
+  const { clearAllAuthFailures } = await import('../src/server/rateLimit.js');
+  const { assertAuthoritativeCertificateRecord, buildCertificatePdfDoc } = await import(
+    '../src/lib/pdfGenerator.js'
+  );
+
+  const savedEnv = {
+    SCRAP_ROUTE_PIN: process.env.SCRAP_ROUTE_PIN,
+    ADMIN_SESSION_SECRET: process.env.ADMIN_SESSION_SECRET,
+  };
+
+  resetStoreForTesting();
+  clearAllAuthFailures();
+
+  const runtimePin = `SR-${crypto.randomBytes(3).toString('hex')}`;
+  const makerPass = `MakerPerm#${crypto.randomBytes(3).toString('hex')}`;
+  const adminPass = `MainPerm#${crypto.randomBytes(3).toString('hex')}`;
+  const protectedPass = `ProtPerm#${crypto.randomBytes(3).toString('hex')}`;
+  process.env.SCRAP_ROUTE_PIN = runtimePin;
+  process.env.ADMIN_SESSION_SECRET = crypto.randomBytes(24).toString('hex');
+
+  const store = getStore();
+  const nowIso = new Date().toISOString();
+  await store.saveCredentials({
+    makerUsername: 'pscrappers',
+    makerPasswordHash: hashPassword(makerPass),
+    mainAdminPasswordHash: hashPassword(adminPass),
+    protectedPasswordHash: hashPassword(protectedPass),
+    deletePasswordHash: hashPassword(protectedPass),
+    sessionVersion: 1,
+    bootstrappedAt: nowIso,
+    updatedAt: nowIso,
+  });
+
+  const app = createApiApp();
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = srv.address();
+  if (!addr || typeof addr === 'string') {
+    throw new Error('Failed to bind Section 12 staging server');
+  }
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  async function req(
+    path: string,
+    opts: {
+      method?: string;
+      body?: unknown;
+      token?: string;
+      cookie?: string;
+      headers?: Record<string, string>;
+    } = {}
+  ): Promise<{ status: number; json: Record<string, unknown>; setCookies: string[] }> {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(opts.headers ?? {}),
+    };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
+    if (opts.cookie) headers['Cookie'] = opts.cookie;
+    const res = await fetch(`${origin}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const setCookies =
+      typeof (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (res.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : [];
+    const json = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, json, setCookies };
+  }
+
+  try {
+    // Authenticate Maker & Main Core Admin
+    const makerLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'pscrappers', password: makerPass },
+    });
+    assert.equal(makerLogin.status, 200);
+    const makerToken = String(makerLogin.json.token);
+
+    const adminUnlock = await req('/api/auth/admin-unlock', {
+      method: 'POST',
+      body: { password: adminPass },
+    });
+    assert.equal(adminUnlock.status, 200);
+    const adminToken = String(adminUnlock.json.token);
+
+    // Unlock Scrap Route PIN for Maker
+    const srUnlock = await req('/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      token: makerToken,
+      body: { pin: runtimePin },
+    });
+    assert.equal(srUnlock.status, 200);
+    const srCookie = srUnlock.setCookies
+      .map((c) => c.split(';')[0])
+      .find((c) => c.startsWith('ps_sr_auth='));
+    assert.ok(srCookie, 'Scrap Route authorization cookie must be issued');
+
+    // =========================================================================
+    // TEST 1: Issue 20 consecutive certificates for different customers/vehicles -> zero cross-contamination
+    // =========================================================================
+    const twentyCerts: Array<Record<string, unknown>> = [];
+    const seenCertNumbers = new Set<string>();
+    const seenRegNumbers = new Set<string>();
+    const seenVehicleRegs = new Set<string>();
+    for (let i = 1; i <= 20; i++) {
+      const reg = `DL${String(i).padStart(2, '0')}AB${String(1000 + i)}`;
+      const owner = `Distinct Customer ${i}`;
+      const chassis = `MA3EJKD1S00${String(100000 + i)}`;
+      const engine = `K12MN${String(200000 + i)}`;
+      const res = await req('/api/certificates', {
+        method: 'POST',
+        token: makerToken,
+        headers: { 'Idempotency-Key': `perm_20_cert_${i}` },
+        body: {
+          brand: 'parivahan',
+          issueDate: '2026-11-28',
+          handoverDate: '2026-11-28',
+          ownerName: owner,
+          ownerAddress: `Plot ${i}, Sector ${i}, New Delhi`,
+          vehicleRegNumber: reg,
+          make: i % 2 === 0 ? 'Honda' : 'Maruti Suzuki',
+          model: `Model-${i}`,
+          manufactureYear: 2005 + (i % 15),
+          chassisNumber: chassis,
+          engineNumber: engine,
+        },
+      });
+      assert.equal(res.status, 201, `Certificate #${i} must issue cleanly`);
+      const cert = res.json.certificate as Record<string, unknown>;
+      assert.equal(cert.ownerName, owner, 'Customer name must never cross-contaminate');
+      assert.equal(cert.vehicleRegNumber, reg, 'Vehicle reg must match exact input');
+      assert.equal(cert.normalizedVehicleRegNumber, normalizeVehicleRegNumber(reg));
+      assert.equal(cert.chassisNumber, chassis, 'Chassis number must match exact input');
+      assert.equal(cert.engineNumber, engine, 'Engine number must match exact input');
+      assert.equal(cert.brand, 'parivahan');
+      assert.ok(typeof cert.pdfStoragePath === 'string' && String(cert.pdfStoragePath).includes(String(cert.id)));
+      assert.equal((cert.pdfVersions as unknown[]).length, 1);
+      assert.equal(seenCertNumbers.has(String(cert.certificateNumber)), false);
+      assert.equal(seenRegNumbers.has(String(cert.scrappingRegNumber)), false);
+      assert.equal(seenVehicleRegs.has(String(cert.normalizedVehicleRegNumber)), false);
+      seenCertNumbers.add(String(cert.certificateNumber));
+      seenRegNumbers.add(String(cert.scrappingRegNumber));
+      seenVehicleRegs.add(String(cert.normalizedVehicleRegNumber));
+      twentyCerts.push(cert);
+    }
+
+    // =========================================================================
+    // TEST 2: Duplicate vehicle registration blocked (including formatting/spacing/case variations)
+    // =========================================================================
+    const firstCert = twentyCerts[0];
+    const checkDup = await req(
+      `/api/certificates/check-registration?vehicleRegNumber=${encodeURIComponent('  dl-01 ab 1001  ')}`,
+      { token: makerToken }
+    );
+    assert.equal(checkDup.status, 200);
+    assert.equal(checkDup.json.duplicate, true, 'Normalized check must detect formatting variations');
+    assert.equal(
+      (checkDup.json.match as Record<string, unknown>).existingCertificateNumber,
+      firstCert.certificateNumber
+    );
+
+    const dupBlock = await req('/api/certificates', {
+      method: 'POST',
+      token: makerToken,
+      headers: { 'Idempotency-Key': 'dup_block_auto_1' },
+      body: {
+        brand: 'parivahan',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Second Attempt Owner',
+        vehicleRegNumber: 'dl-01-ab 1001',
+        make: 'Hyundai',
+        model: 'i10',
+        manufactureYear: 2011,
+        chassisNumber: 'MALAA51HRBM999999',
+        engineNumber: 'G4HG999999',
+      },
+    });
+    assert.equal(dupBlock.status, 409, 'Automatic duplicate registration issuance must be blocked with HTTP 409');
+    assert.equal(dupBlock.json.code, 'DUPLICATE_VEHICLE_REGISTRATION');
+    assert.equal(
+      (dupBlock.json.existingCertificate as Record<string, unknown>).existingCertificateNumber,
+      firstCert.certificateNumber
+    );
+
+    // =========================================================================
+    // TEST 3: Owner-authorized duplicate registration exception workflow (preserves original record untouched)
+    // =========================================================================
+    const badOwnerPassOverride = await req('/api/certificates', {
+      method: 'POST',
+      token: makerToken,
+      headers: { 'Idempotency-Key': 'dup_override_bad_pass' },
+      body: {
+        brand: 'parivahan',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Override Attempt Owner',
+        vehicleRegNumber: 'DL-01-AB-1001',
+        make: 'Hyundai',
+        model: 'i10',
+        manufactureYear: 2011,
+        chassisNumber: 'MALAA51HRBM888888',
+        engineNumber: 'G4HG888888',
+        duplicateOverride: {
+          ownerPassword: 'WrongMainPassword',
+          reason: 'Authorized verified re-scrapping exception after court order',
+          acknowledgedCertificateNumber: String(firstCert.certificateNumber),
+        },
+      },
+    });
+    assert.equal(badOwnerPassOverride.status, 403, 'Wrong Main Core Admin password must fail override');
+
+    const badAckOverride = await req('/api/certificates', {
+      method: 'POST',
+      token: makerToken,
+      headers: { 'Idempotency-Key': 'dup_override_bad_ack' },
+      body: {
+        brand: 'parivahan',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Override Attempt Owner',
+        vehicleRegNumber: 'DL-01-AB-1001',
+        make: 'Hyundai',
+        model: 'i10',
+        manufactureYear: 2011,
+        chassisNumber: 'MALAA51HRBM888888',
+        engineNumber: 'G4HG888888',
+        duplicateOverride: {
+          ownerPassword: adminPass,
+          reason: 'Authorized verified re-scrapping exception after court order',
+          acknowledgedCertificateNumber: 'PS/26/R0000000',
+        },
+      },
+    });
+    assert.equal(badAckOverride.status, 400, 'Mismatched acknowledged cert number must be rejected');
+
+    const validOverride = await req('/api/certificates', {
+      method: 'POST',
+      token: makerToken,
+      headers: { 'Idempotency-Key': 'dup_override_valid_1' },
+      body: {
+        brand: 'parivahan',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Verified Exception Owner',
+        vehicleRegNumber: 'DL-01-AB-1001',
+        make: 'Hyundai',
+        model: 'i10',
+        manufactureYear: 2011,
+        chassisNumber: 'MALAA51HRBM888888',
+        engineNumber: 'G4HG888888',
+        duplicateOverride: {
+          ownerPassword: adminPass,
+          reason: 'Verified owner-approved duplicate registration exception per RC re-assignment',
+          acknowledgedCertificateNumber: String(firstCert.certificateNumber),
+        },
+      },
+    });
+    assert.equal(validOverride.status, 201, 'Owner-authorized duplicate registration exception must succeed');
+    const overrideCert = validOverride.json.certificate as Record<string, unknown>;
+    assert.notEqual(overrideCert.id, firstCert.id, 'Exception must create a new separate document');
+    assert.notEqual(overrideCert.certificateNumber, firstCert.certificateNumber, 'Exception must receive a fresh cert number');
+    assert.equal(overrideCert.duplicateOverrideOfCertificateNumber, firstCert.certificateNumber);
+
+    // Original record must remain 100% untouched
+    const origAfterOverride = await store.getCertificateById(String(firstCert.id));
+    assert.ok(origAfterOverride);
+    assert.equal(origAfterOverride.ownerName, 'Distinct Customer 1');
+    assert.equal(origAfterOverride.canonicalHash, firstCert.canonicalHash);
+    const regRegistryEntry = await store.getVehicleRegistrationRecord(
+      normalizeVehicleRegNumber(String(firstCert.vehicleRegNumber))
+    );
+    assert.ok(regRegistryEntry);
+    assert.equal(regRegistryEntry.certificateId, firstCert.id, 'Primary registry pointer must still point to original cert');
+    assert.ok(regRegistryEntry.exceptionCertificateIds?.includes(String(overrideCert.id)));
+
+    // =========================================================================
+    // TEST 4: Concurrent certificate issuance -> zero duplicate cert numbers or reg numbers
+    // =========================================================================
+    const concurrentResults = await Promise.all(
+      [1, 2, 3, 4, 5].map((idx) =>
+        req('/api/certificates', {
+          method: 'POST',
+          token: makerToken,
+          headers: { 'Idempotency-Key': `concurrent_perm_${idx}` },
+          body: {
+            brand: 'parivahan',
+            issueDate: '2026-11-28',
+            handoverDate: '2026-11-28',
+            ownerName: `Concurrent Customer ${idx}`,
+            vehicleRegNumber: `MH12CC${String(5000 + idx)}`,
+            make: 'Tata Motors',
+            model: `Indica-${idx}`,
+            manufactureYear: 2010,
+            chassisNumber: `MAT601465AP${String(500000 + idx)}`,
+            engineNumber: `475IDI${String(600000 + idx)}`,
+          },
+        })
+      )
+    );
+    for (const r of concurrentResults) {
+      assert.equal(r.status, 201);
+      const c = r.json.certificate as Record<string, unknown>;
+      assert.equal(seenCertNumbers.has(String(c.certificateNumber)), false);
+      assert.equal(seenRegNumbers.has(String(c.scrappingRegNumber)), false);
+      seenCertNumbers.add(String(c.certificateNumber));
+      seenRegNumbers.add(String(c.scrappingRegNumber));
+    }
+
+    // =========================================================================
+    // TEST 5: Reload / re-login persistence -> authoritative records loaded identically
+    // =========================================================================
+    const reloginMaker = await req('/api/auth/login', {
+      method: 'POST',
+      body: { username: 'pscrappers', password: makerPass },
+    });
+    assert.equal(reloginMaker.status, 200);
+    const freshMakerToken = String(reloginMaker.json.token);
+    const latestConcurrentCert = concurrentResults[4].json.certificate as Record<string, unknown>;
+    const fetchedLatestByMaker = await req(`/api/certificates/${String(latestConcurrentCert.id)}`, {
+      token: freshMakerToken,
+    });
+    assert.equal(fetchedLatestByMaker.status, 200);
+    assert.equal(
+      (fetchedLatestByMaker.json.certificate as Record<string, unknown>).canonicalHash,
+      latestConcurrentCert.canonicalHash
+    );
+    const olderBlockedForMaker = await req(`/api/certificates/${String(firstCert.id)}`, {
+      token: freshMakerToken,
+    });
+    assert.equal(olderBlockedForMaker.status, 403, 'Maker must remain scoped to latest 5 certificates');
+    const fetchedFirstByAdmin = await req(`/api/certificates/${String(firstCert.id)}`, {
+      token: adminToken,
+    });
+    assert.equal(fetchedFirstByAdmin.status, 200);
+    assert.equal(
+      (fetchedFirstByAdmin.json.certificate as Record<string, unknown>).canonicalHash,
+      firstCert.canonicalHash
+    );
+
+    // =========================================================================
+    // TEST 19 (paired early for Test 6): Parivahan & Scrap Route brand independence
+    // =========================================================================
+    const srIssue = await req('/api/certificates', {
+      method: 'POST',
+      token: makerToken,
+      cookie: srCookie,
+      headers: { 'Idempotency-Key': 'perm_sr_brand_1' },
+      body: {
+        brand: 'scrap_route',
+        issueDate: '2026-11-28',
+        handoverDate: '2026-11-28',
+        ownerName: 'Scrap Route Permanent Owner',
+        vehicleRegNumber: 'KA01SR7788',
+        make: 'Bajaj',
+        model: 'Pulsar 150',
+        manufactureYear: 2013,
+        chassisNumber: 'MD2A11CZ0DWE77889',
+        engineNumber: 'DHZCDW77889',
+      },
+    });
+    assert.equal(srIssue.status, 201);
+    const srCert = srIssue.json.certificate as Record<string, unknown>;
+    assert.equal(srCert.brand, 'scrap_route');
+    assert.ok(String(srCert.certificateNumber).startsWith('SR/'));
+    assert.ok(String(srCert.scrappingRegNumber).startsWith('SR-REG-'));
+
+    // =========================================================================
+    // TEST 6: Public verification for active Parivahan & Scrap Route certificates
+    // =========================================================================
+    const verifyPs = await req(
+      `/api/verify?certificateNumber=${encodeURIComponent(String(firstCert.certificateNumber))}&token=${encodeURIComponent(String(firstCert.qrToken))}`
+    );
+    assert.equal(verifyPs.status, 200);
+    assert.equal(verifyPs.json.verified, true);
+    assert.equal(verifyPs.json.brand, 'parivahan');
+
+    const verifySr = await req(
+      `/api/verify?certificateNumber=${encodeURIComponent(String(srCert.certificateNumber))}&token=${encodeURIComponent(String(srCert.qrToken))}`
+    );
+    assert.equal(verifySr.status, 200);
+    assert.equal(verifySr.json.verified, true);
+    assert.equal(verifySr.json.brand, 'scrap_route');
+
+    // =========================================================================
+    // TEST 7: Public verification for non-existent certificate -> HTTP 404 NOT FOUND
+    // =========================================================================
+    const verifyMissing = await req('/api/verify?certificateNumber=PS%2F99%2FR9999999');
+    assert.equal(verifyMissing.status, 404);
+    assert.equal(verifyMissing.json.found, false);
+    assert.equal(verifyMissing.json.verified, false);
+    assert.equal(verifyMissing.json.unavailable, false);
+
+    // Fetch Maker's authoritative latest-5 list (just like the UI) for Maker edit/archive tests
+    const makerRecent = await req('/api/certificates/recent', { token: freshMakerToken });
+    assert.equal(makerRecent.status, 200);
+    const makerRecentParivahan = (makerRecent.json.certificates as Array<Record<string, unknown>>).filter(
+      (c) => c.brand === 'parivahan'
+    );
+    assert.ok(makerRecentParivahan.length >= 2, 'Maker recent list should have at least 2 Parivahan certs');
+
+    // =========================================================================
+    // TEST 9 & 10: Modify certificate -> originalRecord preserved, exact fieldDiffs, pdfVersions v1+v2, public verify shows updated version
+    // =========================================================================
+    const certToEdit = makerRecentParivahan[0];
+    const originalOwnerToEdit = String(certToEdit.ownerName);
+    const editRes = await req(`/api/certificates/${String(certToEdit.id)}`, {
+      method: 'PUT',
+      token: freshMakerToken,
+      body: {
+        ownerName: `${originalOwnerToEdit} Corrected`,
+        remarks: 'Updated spelling per Aadhaar',
+        reason: 'Customer name spelling correction',
+      },
+    });
+    assert.equal(editRes.status, 200);
+    const edited = editRes.json.certificate as Record<string, unknown>;
+    assert.equal(edited.version, 2);
+    assert.equal(
+      ((edited.originalRecord as Record<string, unknown>).data as Record<string, unknown>).ownerName,
+      originalOwnerToEdit,
+      'Original version 1 data must remain immutable forever'
+    );
+    const vh = edited.versionHistory as Array<Record<string, unknown>>;
+    assert.equal(vh.length, 1);
+    const diffs = vh[0].fieldDiffs as Array<Record<string, unknown>>;
+    assert.ok(Array.isArray(diffs) && diffs.some((d) => d.field === 'ownerName' && d.oldValue === originalOwnerToEdit && d.newValue === `${originalOwnerToEdit} Corrected`));
+    const pdfVersions = edited.pdfVersions as Array<Record<string, unknown>>;
+    assert.equal(pdfVersions.length, 2, 'PDF version history must preserve v1 and append v2');
+    assert.equal(pdfVersions[0].version, 1);
+    assert.equal(pdfVersions[1].version, 2);
+
+    const verifyEdited = await req(
+      `/api/verify?certificateNumber=${encodeURIComponent(String(edited.certificateNumber))}&token=${encodeURIComponent(String(edited.qrToken))}`
+    );
+    assert.equal(verifyEdited.status, 200);
+    assert.equal(verifyEdited.json.verified, true);
+    assert.equal(verifyEdited.json.ownerName, `${originalOwnerToEdit} Corrected`);
+    assert.equal(verifyEdited.json.version, 2);
+
+    // =========================================================================
+    // TEST 8 & 11 & 12: Maker permanent delete blocked (403); Maker archive succeeds -> searchable as ARCHIVED (never VERIFIED)
+    // =========================================================================
+    const certToArchive = makerRecentParivahan[1];
+    const makerPermBlocked = await req(`/api/certificates/${String(certToArchive.id)}`, {
+      method: 'DELETE',
+      token: freshMakerToken,
+      body: { permanent: true }, // Maker must NEVER be able to permanently delete
+    });
+    assert.equal(makerPermBlocked.status, 403, 'Maker permanent:true delete attempt must be rejected with 403');
+
+    const makerArchive = await req(`/api/certificates/${String(certToArchive.id)}`, {
+      method: 'DELETE',
+      token: freshMakerToken,
+      body: { reason: 'Customer requested archiving of duplicate filing' },
+    });
+    assert.equal(makerArchive.status, 200);
+    assert.equal(makerArchive.json.archived, true);
+
+    const makerAdminPermAttempt = await req(`/api/admin/certificates/${String(certToArchive.id)}`, {
+      method: 'DELETE',
+      token: freshMakerToken,
+      body: {
+        mainAdminPassword: adminPass,
+        deletePassword: protectedPass,
+        confirmCertificateNumber: String(certToArchive.certificateNumber),
+        confirmPhrase: 'PERMANENT DELETE',
+        reason: 'Unauthorized maker purge attempt',
+        permanent: true,
+      },
+    });
+    assert.equal(makerAdminPermAttempt.status, 403, 'Maker must be blocked from permanent delete endpoint');
+
+    const verifyArchived = await req(
+      `/api/verify?certificateNumber=${encodeURIComponent(String(certToArchive.certificateNumber))}`
+    );
+    assert.equal(verifyArchived.status, 200);
+    assert.equal(verifyArchived.json.found, true);
+    assert.equal(verifyArchived.json.verified, false);
+    assert.equal(verifyArchived.json.status, 'SOFT_DELETED');
+
+    // =========================================================================
+    // TEST 13: Owner-authorized permanent delete -> reserved numbers & vehicle reg registry stay locked
+    // =========================================================================
+    const certToPurge = twentyCerts[3];
+    const ownerPurge = await req(`/api/admin/certificates/${String(certToPurge.id)}`, {
+      method: 'DELETE',
+      token: adminToken,
+      body: {
+        mainAdminPassword: adminPass,
+        deletePassword: protectedPass,
+        confirmCertificateNumber: String(certToPurge.certificateNumber),
+        confirmPhrase: 'PERMANENT DELETE',
+        reason: 'Owner-authorized legal purge test in staging',
+        permanent: true,
+      },
+    });
+    assert.equal(ownerPurge.status, 200);
+    assert.equal(ownerPurge.json.permanent, true);
+    assert.ok(typeof ownerPurge.json.safetyBackupId === 'string');
+
+    // Purged cert number remains permanently reserved
+    assert.equal(await store.isCertNumberReserved(String(certToPurge.certificateNumber)), true);
+    // Purged vehicle registration remains in vehicle_registration_registry
+    const purgedRegEntry = await store.getVehicleRegistrationRecord(
+      normalizeVehicleRegNumber(String(certToPurge.vehicleRegNumber))
+    );
+    assert.ok(purgedRegEntry, 'Vehicle registration registry lock must persist even after permanent delete');
+
+    // =========================================================================
+    // TEST 14: PDF identity matching & authoritative regeneration validation
+    // =========================================================================
+    const authoritativeFetch = await req(`/api/certificates/${String(edited.id)}`, {
+      token: freshMakerToken,
+    });
+    assert.equal(authoritativeFetch.status, 200);
+    const pdfBuilt = await buildCertificatePdfDoc(authoritativeFetch.json.certificate as never);
+    assert.ok(Buffer.from(pdfBuilt.doc.output('arraybuffer')).subarray(0, 5).toString('utf8') === '%PDF-');
+    assert.throws(
+      () =>
+        assertAuthoritativeCertificateRecord({
+          ...(edited as Record<string, unknown>),
+          brand: 'scrap_route', // tampered mismatch against PS/... certificate number
+        } as never),
+      /Brand mismatch/i,
+      'PDF generator must reject brand-mismatched or tampered certificate objects'
+    );
+
+    // =========================================================================
+    // TEST 18: Schema v3 Backup + Isolated 6-Dimension Staging Restore Verification
+    // =========================================================================
+    const backupRes = await req('/api/admin/backups/create', {
+      method: 'POST',
+      token: adminToken,
+    });
+    assert.equal(backupRes.status, 201);
+    const createdBackup = backupRes.json.backup as Record<string, unknown>;
+    const stagingReport = await verifyBackupInStaging(store, String(createdBackup.id));
+    assert.equal(stagingReport.checksumValid, true);
+    assert.equal(stagingReport.stagingIntegrityHealthy, true);
+    assert.equal(stagingReport.safeForProductionRecovery, true);
+    assert.ok(stagingReport.comparisonWithLive, '6-dimension comparisonWithLive must be computed');
+    assert.equal(stagingReport.comparisonWithLive.documentCountsMatch, true);
+    assert.equal(stagingReport.comparisonWithLive.certificateNumbersMatch, true);
+    assert.equal(stagingReport.comparisonWithLive.registrationNumbersMatch, true);
+    assert.equal(stagingReport.comparisonWithLive.brandIdentitiesMatch, true);
+    assert.equal(stagingReport.comparisonWithLive.integrityHashesMatch, true);
+    assert.equal(stagingReport.comparisonWithLive.historicalVersionsMatch, true);
+
+    // =========================================================================
+    // TEST 15: Simulated failed Firestore write -> HTTP 503, NEVER false success
+    // =========================================================================
+    const origCreateAtomic = store.createCertificateAtomic.bind(store);
+    (store as unknown as { createCertificateAtomic: unknown }).createCertificateAtomic = async () => {
+      throw new Error('SIMULATED_FIRESTORE_WRITE_UNAVAILABLE');
+    };
+    try {
+      const failedWrite = await req('/api/certificates', {
+        method: 'POST',
+        token: freshMakerToken,
+        headers: { 'Idempotency-Key': 'sim_failed_write_1' },
+        body: {
+          brand: 'parivahan',
+          issueDate: '2026-11-28',
+          handoverDate: '2026-11-28',
+          ownerName: 'Failed Write Owner',
+          vehicleRegNumber: 'UP16FW4444',
+          make: 'Hero',
+          model: 'Splendor',
+          manufactureYear: 2012,
+          chassisNumber: 'MBLHA10EWCG444444',
+          engineNumber: 'HA10EDCG444444',
+        },
+      });
+      assert.equal(failedWrite.status, 503, 'Failed Firestore write must return 503, never 201');
+      assert.equal(failedWrite.json.code, 'CERTIFICATE_SAVE_FAILURE');
+    } finally {
+      (store as unknown as { createCertificateAtomic: unknown }).createCertificateAtomic = origCreateAtomic;
+    }
+
+    // =========================================================================
+    // TEST 16: Simulated failed backup -> preserves last known good verified backup untouched
+    // =========================================================================
+    const backupsBeforeFail = await store.listBackups();
+    const origCreateBackup = store.createBackup.bind(store);
+    (store as unknown as { createBackup: unknown }).createBackup = async () => {
+      throw new Error('SIMULATED_BACKUP_STORAGE_OUTAGE');
+    };
+    try {
+      const failedBackup = await req('/api/admin/backups/create', {
+        method: 'POST',
+        token: adminToken,
+      });
+      assert.equal(failedBackup.status, 503, 'Failed backup must report error');
+    } finally {
+      (store as unknown as { createBackup: unknown }).createBackup = origCreateBackup;
+    }
+    const backupsAfterFail = await store.listBackups();
+    assert.equal(
+      backupsAfterFail.length,
+      backupsBeforeFail.length,
+      'Failed backup must never overwrite or delete existing verified snapshots'
+    );
+    assert.equal(backupsAfterFail[0].id, backupsBeforeFail[0].id);
+
+    // =========================================================================
+    // TEST 17: Simulated unavailable Firestore during public verification -> HTTP 503 UNAVAILABLE (never VERIFIED)
+    // =========================================================================
+    const origLookup = store.getCertificateByNumber.bind(store);
+    (store as unknown as { getCertificateByNumber: unknown }).getCertificateByNumber = async () => {
+      throw new Error('SIMULATED_FIRESTORE_READ_OUTAGE');
+    };
+    try {
+      const outageVerify = await req(
+        `/api/verify?certificateNumber=${encodeURIComponent(String(firstCert.certificateNumber))}`
+      );
+      assert.equal(outageVerify.status, 503);
+      assert.equal(outageVerify.json.unavailable, true);
+      assert.equal(outageVerify.json.verified, false, 'Outage must NEVER return VERIFIED');
+      assert.equal(outageVerify.json.found, false);
+    } finally {
+      (store as unknown as { getCertificateByNumber: unknown }).getCertificateByNumber = origLookup;
+    }
+
+    // =========================================================================
+    // TEST 20: Read-only integrity audit detects tampered discrepancy without auto-repairing or deleting
+    // =========================================================================
+    const cleanAudit = await runReadOnlyIntegrityAudit(store);
+    assert.equal(cleanAudit.healthy, true, 'Healthy staging database must pass read-only audit');
+    assert.ok(cleanAudit.counts.uniqueVehicleRegNumbers >= 25);
+
+    const tamperTarget = await store.getCertificateById(String(twentyCerts[4].id));
+    assert.ok(tamperTarget);
+    const originalGoodHash = tamperTarget.canonicalHash;
+    tamperTarget.canonicalHash = '0'.repeat(64); // simulate silent DB tampering
+    await store.saveCertificate(tamperTarget);
+
+    const tamperAudit = await runReadOnlyIntegrityAudit(store);
+    assert.equal(tamperAudit.healthy, false, 'Read-only audit must flag tampered hash');
+    assert.ok(
+      tamperAudit.discrepancies.some(
+        (d) => d.code === 'SHA256_HASH_MISMATCH' && d.certificateId === tamperTarget.id
+      )
+    );
+    const afterAuditCheck = await store.getCertificateById(tamperTarget.id);
+    assert.equal(
+      afterAuditCheck?.canonicalHash,
+      '0'.repeat(64),
+      'Read-only integrity audit must NEVER auto-repair or mutate database records'
+    );
+    // Restore original hash for clean teardown
+    tamperTarget.canonicalHash = originalGoodHash;
+    await store.saveCertificate(tamperTarget);
+  } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     for (const [k, v] of Object.entries(savedEnv)) {
       if (v === undefined) delete process.env[k];

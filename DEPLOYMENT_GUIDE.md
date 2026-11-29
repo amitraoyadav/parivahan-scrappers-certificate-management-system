@@ -89,7 +89,7 @@ Create a **new Vercel project** connected to `parivahan-certificate-fresh`, then
 | `GOOGLE_DRIVE_CLIENT_EMAIL` | *(Optional)* Service account email with access to the new Drive folder |
 | `GOOGLE_DRIVE_PRIVATE_KEY` | *(Optional)* Service account private key for Drive sync |
 
-> **Security Tip**: Run `npm run hash:password` locally to pre-hash `ADMIN_PASSWORD`, `MAIN_ADMIN_PASSWORD`, `ADMIN_PROTECTED_PASSWORD`, and `ADMIN_DELETE_PASSWORD` with salted `scrypt` before pasting them into Vercel. Note that `ADMIN_PASSWORD` in Vercel always takes precedence over Firestore `admins/primary_credentials.makerPasswordHash`. If Maker credentials are stored in Firestore instead of Vercel env vars, rotate ONLY the Maker password hash via **Main Core Admin -> Settings -> Password Rotation** (`POST /api/admin/rotate-maker-password`) or locally via `npm run rotate:maker-password` without touching `makerUsername` or the Main Core Admin password.
+> **Security Tip**: Run `npm run hash:password` locally to pre-hash `ADMIN_PASSWORD`, `MAIN_ADMIN_PASSWORD`, `ADMIN_PROTECTED_PASSWORD`, and `ADMIN_DELETE_PASSWORD` with salted `scrypt` before pasting them into Vercel. Note that once Firestore `admins/primary_credentials` exists, Firestore is the **single authoritative source** for Maker, Main Core Admin, and Protected Action passwords (subsequent edits to `ADMIN_PASSWORD` / `MAIN_ADMIN_PASSWORD` in Vercel are ignored; rotate credentials via **Main Core Admin -> Settings -> Password Rotation** or locally via `npm run recover:auth`). By contrast, `SCRAP_ROUTE_PIN` is read directly from **Vercel -> Project Settings -> Environment Variables (Production)** on every deployment — after adding or updating `SCRAP_ROUTE_PIN`, trigger a fresh Production redeploy.
 
 ---
 

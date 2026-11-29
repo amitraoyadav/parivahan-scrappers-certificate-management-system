@@ -195,7 +195,54 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
         {/* Verification Outcome Display */}
         {result && (
           <div className="space-y-6">
-            {isStrictlyVerified ? (
+            {result.unavailable ? (
+              /* ==============================================================
+                 VERIFICATION TEMPORARILY UNAVAILABLE PANEL (DB/Network Outage)
+                 NEVER shows VERIFIED or cached data when Firestore is unreachable
+                 ============================================================== */
+              <section
+                aria-label="Verification Temporarily Unavailable"
+                className="bg-white border border-amber-300 rounded-2xl shadow-sm overflow-hidden"
+              >
+                <div className="bg-gradient-to-b from-amber-50 via-amber-50/50 to-white px-6 sm:px-10 py-9 text-center border-b border-amber-200">
+                  <div className="mx-auto w-20 h-20 rounded-full bg-amber-500 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
+                    <AlertTriangle className="w-10 h-10 text-white" />
+                  </div>
+
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold tracking-wider uppercase">
+                    <span>DATABASE CONNECTION UNAVAILABLE</span>
+                  </div>
+
+                  <h2 className="mt-3.5 font-serif text-2xl sm:text-3xl font-bold text-amber-950 tracking-tight">
+                    VERIFICATION TEMPORARILY UNAVAILABLE
+                  </h2>
+
+                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed">
+                    {result.message}
+                  </p>
+
+                  {result.certificateNumber && (
+                    <div className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                      <span className="text-slate-500 font-medium">Requested Number</span>
+                      <span className="font-mono font-bold text-amber-950">
+                        {result.certificateNumber}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="mt-6">
+                    <button
+                      type="button"
+                      onClick={() => void runVerification(certInput || result.certificateNumber || '', tokenInput)}
+                      disabled={loading}
+                      className="px-5 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#132f57] text-white font-semibold text-sm transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {loading ? 'Retrying...' : 'Retry Live Database Verification'}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            ) : isStrictlyVerified ? (
               /* ==============================================================
                  VERIFIED SUCCESS PANEL (Rendered ONLY when backend confirms
                  existence + ACTIVE status + SHA-256 integrity match)
@@ -338,9 +385,9 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                       </dd>
                       {(result.version ?? 1) > 1 && (
                         <p className="text-[11px] text-slate-500 mt-0.5">
-                          Original Version Preserved in Audit History
+                          Revised Record — Original Version Preserved in Audit History
                           {typeof result.versionHistoryCount === 'number'
-                            ? ` (${result.versionHistoryCount} edit(s))`
+                            ? ` (${result.versionHistoryCount} revision(s))`
                             : ''}
                         </p>
                       )}
@@ -424,9 +471,105 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                   </p>
                 </div>
               </section>
+            ) : result.found && result.status === 'SOFT_DELETED' ? (
+              /* ==============================================================
+                 ARCHIVED CERTIFICATE PANEL
+                 Archived certificates remain permanently searchable and
+                 verifiable with ARCHIVED status clearly identified.
+                 ============================================================== */
+              <section
+                aria-label="Archived Certificate Result"
+                className="bg-white border border-amber-300 rounded-2xl shadow-sm overflow-hidden"
+              >
+                <div className="bg-gradient-to-b from-amber-50 via-amber-50/40 to-white px-6 sm:px-10 py-9 text-center border-b border-amber-200">
+                  <div className="mx-auto w-20 h-20 rounded-full bg-amber-600 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
+                    <ShieldAlert className="w-10 h-10 text-white" />
+                  </div>
+
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold tracking-wider uppercase">
+                    <span>ARCHIVED RECORD — NOT ACTIVE</span>
+                  </div>
+
+                  <h2 className="mt-3.5 font-serif text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                    ARCHIVED CERTIFICATE
+                  </h2>
+
+                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed">
+                    {result.message}
+                  </p>
+
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                      <span className="text-slate-500 font-medium">Certificate No.</span>
+                      <span className="font-mono font-bold text-[#0B1F3A]">
+                        {result.certificateNumber}
+                      </span>
+                    </div>
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                      <span className="text-slate-500 font-medium">Issued By</span>
+                      <span className="font-bold text-slate-800">{issuingBrandName}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-6 sm:px-8 py-6 bg-white space-y-5">
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-4 text-sm">
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Status</dt>
+                      <dd className="font-bold text-amber-800 mt-0.5">
+                        ARCHIVED · Version {result.version ?? 1}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Registered Owner</dt>
+                      <dd className="font-semibold text-slate-900 mt-0.5">{result.ownerName}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Vehicle Reg. (RC) No.</dt>
+                      <dd className="font-mono font-semibold text-slate-900 mt-0.5">
+                        {result.vehicleRegNumber}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Make &amp; Model</dt>
+                      <dd className="font-medium text-slate-900 mt-0.5">
+                        {result.make} {result.model} ({result.manufactureYear})
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Date of Issue</dt>
+                      <dd className="font-mono text-slate-900 mt-0.5">{result.issueDate}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs font-medium text-slate-500">Chassis / Engine (Masked)</dt>
+                      <dd className="font-mono text-xs text-slate-700 mt-1">
+                        {result.maskedChassisNumber} / {result.maskedEngineNumber}
+                      </dd>
+                    </div>
+                    {result.archivedAt && (
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500">Archived At</dt>
+                        <dd className="font-mono text-xs text-slate-700 mt-1">
+                          {new Date(result.archivedAt).toLocaleString()}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+
+                  <div className="rounded-xl bg-amber-50/70 border border-amber-200 p-4 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span className="font-semibold">
+                      SHA-256 Integrity Check:{' '}
+                      {result.integrityMatch ? 'Hash Matched' : 'Hash Mismatch Detected'}
+                    </span>
+                    <span className="font-mono">
+                      Registry Status: ARCHIVED · Permanent Number Retained
+                    </span>
+                  </div>
+                </div>
+              </section>
             ) : (
               /* ==============================================================
-                 INVALID / UNVERIFIED / CANCELLED RED ALERT PANEL
+                 NOT FOUND / INVALID / UNVERIFIED / CANCELLED RED ALERT PANEL
                  (Never shows green tick or verified status)
                  ============================================================== */
               <section
@@ -446,7 +589,9 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                     <span>
                       {result.found && result.status === 'CANCELLED'
                         ? 'CERTIFICATE CANCELLED'
-                        : 'UNVERIFIED / INVALID'}
+                        : result.found
+                          ? 'INTEGRITY / TOKEN MISMATCH'
+                          : 'NOT FOUND'}
                     </span>
                   </div>
 
@@ -455,7 +600,7 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                       ? 'CERTIFICATE OFFICIALLY CANCELLED'
                       : result.found
                         ? 'VERIFICATION FAILED — INTEGRITY MISMATCH'
-                        : 'INVALID / UNVERIFIED CERTIFICATE'}
+                        : 'CERTIFICATE NOT FOUND'}
                   </h2>
 
                   <p className="mt-2.5 text-sm sm:text-base text-red-800 max-w-xl mx-auto leading-relaxed">

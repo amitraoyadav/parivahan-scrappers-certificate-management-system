@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Eye, EyeOff, X } from 'lucide-react';
 import type { CertificateRecord } from '../shared/types';
+import { api } from '../lib/api';
 import { formatChassisOrEngine } from '../shared/vehicleData';
 import {
   COMPANY_ADDRESS_LINE,
@@ -33,6 +34,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
   const [unhideChassisEngine, setUnhideChassisEngine] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   useEffect(() => {
     if (!certificate) return;
@@ -50,6 +52,28 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   if (!certificate) return null;
 
   const verifyUrl = buildVerificationUrl(certificate, pdfBranding?.customDomain);
+
+  const handleDownloadAuthoritativePdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      let authoritativeRecord = certificate;
+      try {
+        const fresh = await api.getCertificateById(certificate.id);
+        if (fresh?.certificate && fresh.certificate.id === certificate.id) {
+          authoritativeRecord = fresh.certificate;
+        }
+      } catch {
+        // Fallback to verified in-memory record already fetched from Firestore
+      }
+      await downloadCertificatePdf(authoritativeRecord, {
+        ...pdfBranding,
+        unhideChassisEngine,
+      });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   const handleCopy = async () => {
     try {
@@ -108,6 +132,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             </div>
             <p className="text-xs text-slate-500 font-mono">
               {certificate.scrappingRegNumber} · Version {certificate.version} · {certificate.status}
+              {certificate.pdfStoragePath ? ` · Ref: ${certificate.pdfStoragePath}` : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -143,16 +168,12 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
             </button>
             <button
               type="button"
-              onClick={() =>
-                void downloadCertificatePdf(certificate, {
-                  ...pdfBranding,
-                  unhideChassisEngine,
-                })
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+              onClick={() => void handleDownloadAuthoritativePdf()}
+              disabled={downloadingPdf}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white cursor-pointer whitespace-nowrap disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              Download Official PDF
+              {downloadingPdf ? 'Loading Record...' : 'Download Official PDF'}
             </button>
             <button
               type="button"

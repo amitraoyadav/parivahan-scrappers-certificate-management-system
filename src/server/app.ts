@@ -1,12 +1,15 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cookieParser from 'cookie-parser';
 import type {
+  AdminConfigHealth,
   AuthStatusResponse,
   CertificateBrand,
+  CertificatePdfVersionRef,
   CertificateRecord,
   CertificateVersionDocument,
   CreateCertificateInput,
   DashboardStats,
+  DuplicateRegistrationMatch,
   IdProofType,
   OriginalCertificateSnapshot,
   PublicVerificationResult,
@@ -15,16 +18,19 @@ import type {
   UserRole,
 } from '../shared/types.js';
 import {
+  buildImmutablePdfStoragePath,
   computeCanonicalHash,
   computeSha256,
   generateQrToken,
   generateRandomCertificateNumber,
   generateRandomScrappingRegNumber,
   generateRecordId,
+  getSessionSecretStatus,
   hashPassword,
   isValidCertificateNumberFormat,
   isValidScrappingRegFormat,
   maskSensitiveNumber,
+  normalizeVehicleRegNumber,
   resolveCertificateBrand,
   signScrapRouteAuthToken,
   signSessionToken,
@@ -36,6 +42,7 @@ import {
 } from './crypto.js';
 import { isDriveConfigured, syncCertificateToDriveInBackground } from './driveSync.js';
 import {
+  computeCertificateFieldDiffs,
   computeChangedCertificateFields,
   extractCertificateCoreFields,
   runReadOnlyIntegrityAudit,
@@ -84,12 +91,20 @@ const DEFAULT_MAKER_USERNAME = 'user-pscrappers';
 
 function normalizeEnvCredentialValue(value: string | undefined): string {
   if (!value) return '';
-  let trimmed = value.trim();
+  let trimmed = value
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .trim();
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
   ) {
     trimmed = trimmed.slice(1, -1).trim();
+  }
+  trimmed = trimmed.replace(/(?:\\r|\\n)+$/g, '').trim();
+  // Safely normalize accidental shell-escaped scrypt\$salt\$key format
+  if (trimmed.startsWith('scrypt\\$')) {
+    trimmed = trimmed.replace(/\\\$/g, '$');
   }
   return trimmed;
 }
@@ -338,6 +353,10 @@ function normalizeScrapRoutePinEnvValue(value: string | undefined): string {
   }
   // Strip trailing literal escaped \r or \n sequences occasionally added by CLI/dashboard copy-paste
   cleaned = cleaned.replace(/(?:\\r|\\n)+$/g, '').trim();
+  // Safely normalize accidental shell-escaped scrypt\$salt\$key format
+  if (cleaned.startsWith('scrypt\\$')) {
+    cleaned = cleaned.replace(/\\\$/g, '$');
+  }
   return cleaned;
 }
 
@@ -967,9 +986,8 @@ export function createApiApp(): express.Express {
       storageMessage: probe.message,
       missingFirestoreEnvVars: store.missingEnvVars ?? [],
       envCredentialsConfigured: hasEnvCredentialsConfigured(),
-      sessionSecretConfigured: Boolean(
-        process.env.ADMIN_SESSION_SECRET && process.env.ADMIN_SESSION_SECRET.trim().length >= 16
-      ),
+      sessionSecretConfigured: getSessionSecretStatus().status === 'configured',
+      scrapRoutePinConfigured: getConfiguredScrapRoutePin().configured,
       driveConfigured: isDriveConfigured(),
     });
   });
@@ -984,6 +1002,12 @@ export function createApiApp(): express.Express {
     const envConfigured = hasEnvCredentialsConfigured();
     const requiresBootstrap =
       store.mode !== 'firestore_unconfigured' && !hasAnyEnvPasswordConfigured() && !creds;
+    const pinConfig = getConfiguredScrapRoutePin();
+    const scrapRoutePinStatus: 'configured' | 'missing' | 'invalid_format' = !pinConfig.configured
+      ? 'missing'
+      : pinConfig.valid
+        ? 'configured'
+        : 'invalid_format';
 
     const payload: AuthStatusResponse = {
       requiresBootstrap,
@@ -997,7 +1021,8 @@ export function createApiApp(): express.Express {
       publicDomain: settings.publicDomain,
       authorizedSignatory: settings.authorizedSignatory,
       signatoryDesignation: settings.signatoryDesignation,
-      scrapRoutePinConfigured: getConfiguredScrapRoutePin().configured,
+      scrapRoutePinConfigured: pinConfig.configured && pinConfig.valid,
+      scrapRoutePinStatus,
       scrapRouteAuthorized: session ? isScrapRouteAuthorized(req, session) : false,
     };
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -1450,7 +1475,8 @@ export function createApiApp(): express.Express {
         detail: 'unconfigured_env_SCRAP_ROUTE_PIN',
       });
       res.status(503).json({
-        error: 'Scrap Route PIN is not configured on this server. Set SCRAP_ROUTE_PIN in server environment variables and redeploy.',
+        error:
+          'SCRAP_ROUTE_PIN is not configured on this server. Add SCRAP_ROUTE_PIN in Vercel Project Settings -> Environment Variables (Production) and trigger a fresh redeploy.',
         code: 'SCRAP_ROUTE_PIN_UNCONFIGURED',
       });
       return;
@@ -1464,7 +1490,8 @@ export function createApiApp(): express.Express {
         detail: `invalid_config:source=${pinConfig.source},reason=${pinConfig.reason}`,
       });
       res.status(500).json({
-        error: 'Scrap Route PIN configuration format is invalid. Please check SCRAP_ROUTE_PIN in server environment variables.',
+        error:
+          'SCRAP_ROUTE_PIN configuration format is invalid. Set either a plain PIN or a valid salted scrypt$salt$key hash in Vercel Environment Variables (Production) and redeploy.',
         code: 'SCRAP_ROUTE_PIN_INVALID_CONFIG',
       });
       return;
@@ -1601,6 +1628,7 @@ export function createApiApp(): express.Express {
       res.status(400).json({
         found: false,
         verified: false,
+        unavailable: false,
         integrityMatch: false,
         tokenMatch: null,
         checkedAt,
@@ -1609,16 +1637,40 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const cert = await store.getCertificateByNumber(certNumber);
-    if (!cert || cert.status === 'SOFT_DELETED') {
-      res.status(404).json({
+    let cert: CertificateRecord | null;
+    try {
+      cert = await store.getCertificateByNumber(certNumber);
+    } catch (err) {
+      logSystemDiagnostic({
+        code: 'FIRESTORE_READ_FAILURE',
+        route: req.originalUrl,
+        ip: getClientIp(req),
+        detail: err instanceof Error ? err.message : 'verify_database_unreachable',
+      });
+      res.status(503).json({
         found: false,
         verified: false,
+        unavailable: true,
         integrityMatch: false,
         tokenMatch: null,
         certificateNumber: certNumber,
         checkedAt,
-        message: 'No active or archived certificate record matches this certificate number.',
+        message:
+          'VERIFICATION TEMPORARILY UNAVAILABLE — Unable to reach the authoritative certificate database. Please retry shortly.',
+      } satisfies PublicVerificationResult);
+      return;
+    }
+
+    if (!cert) {
+      res.status(404).json({
+        found: false,
+        verified: false,
+        unavailable: false,
+        integrityMatch: false,
+        tokenMatch: null,
+        certificateNumber: certNumber,
+        checkedAt,
+        message: 'NOT FOUND — No certificate record matches this certificate number in the registry.',
       } satisfies PublicVerificationResult);
       return;
     }
@@ -1626,7 +1678,8 @@ export function createApiApp(): express.Express {
     const recomputedHash = computeCanonicalHash(cert);
     const integrityMatch = timingSafeStringEqual(recomputedHash, cert.canonicalHash);
     const tokenMatch = qrToken ? timingSafeStringEqual(qrToken, cert.qrToken) : null;
-    const isVerified = integrityMatch && cert.status === 'ACTIVE' && (tokenMatch === null || tokenMatch);
+    const isVerified =
+      integrityMatch && cert.status === 'ACTIVE' && (tokenMatch === null || tokenMatch);
 
     const brand = resolveCertificateBrand(cert);
     const brandDisplayName = brand === 'scrap_route' ? 'SCRAP ROUTE' : 'Parivahan Scrappers';
@@ -1634,6 +1687,7 @@ export function createApiApp(): express.Express {
     const result: PublicVerificationResult = {
       found: true,
       verified: isVerified,
+      unavailable: false,
       integrityMatch,
       tokenMatch,
       status: cert.status,
@@ -1658,6 +1712,8 @@ export function createApiApp(): express.Express {
       originalIssuedAt: cert.originalRecord?.issuedAt ?? cert.createdAt,
       lastModifiedAt: cert.updatedAt,
       versionHistoryCount: (cert.versionHistory ?? []).length,
+      archivedAt: cert.deletedAt,
+      archiveReason: cert.deleteReason,
       cancelledAt: cert.cancelledAt,
       cancelReason: cert.cancelReason,
       checkedAt,
@@ -1667,7 +1723,9 @@ export function createApiApp(): express.Express {
           ? 'QR Token Mismatch: This QR code token does not match the current official version.'
           : cert.status === 'CANCELLED'
             ? 'This certificate has been officially CANCELLED by the issuing authority.'
-            : 'Authentic Certificate Verified — Canonical SHA-256 Digest Matches Authoritative Registry.',
+            : cert.status === 'SOFT_DELETED'
+              ? 'This certificate record is ARCHIVED in the permanent registry and is no longer active.'
+              : 'Authentic Certificate Verified — Canonical SHA-256 Digest Matches Authoritative Registry.',
     };
 
     res.json(result);
@@ -1721,6 +1779,84 @@ export function createApiApp(): express.Express {
 
   router.get('/certificates/next-numbers', requireAuth, handleNextAvailableNumbers);
   router.get('/certificates/candidate-numbers', requireAuth, handleNextAvailableNumbers);
+
+  // Helper: Check both permanent vehicle_registration_registry and historical certificates
+  async function findDuplicateVehicleRegistration(
+    store: RegistryStore,
+    rawRegNumber: string
+  ): Promise<DuplicateRegistrationMatch | null> {
+    const normalized = normalizeVehicleRegNumber(rawRegNumber);
+    if (!normalized) return null;
+
+    const regEntry = await store.getVehicleRegistrationRecord(normalized);
+    if (regEntry) {
+      const existingCert = await store.getCertificateById(regEntry.certificateId).catch(() => null);
+      return {
+        normalizedRegNumber: normalized,
+        displayRegNumber: regEntry.displayRegNumber,
+        existingCertificateId: regEntry.certificateId,
+        existingCertificateNumber: regEntry.certificateNumber,
+        existingBrand: existingCert ? resolveCertificateBrand(existingCert) : regEntry.brand,
+        existingOwnerName: existingCert?.ownerName ?? regEntry.ownerName,
+        existingVehicleSummary: existingCert
+          ? `${existingCert.make} ${existingCert.model} (${existingCert.manufactureYear})`
+          : regEntry.displayRegNumber,
+        existingIssueDate: existingCert?.issueDate ?? regEntry.issueDate,
+        existingStatus: existingCert?.status ?? 'ACTIVE',
+        source: 'vehicle_registration_registry',
+      };
+    }
+
+    const historicalMatches = await store.findCertificatesByNormalizedVehicleReg(normalized);
+    if (historicalMatches.length > 0) {
+      const first = historicalMatches[0];
+      return {
+        normalizedRegNumber: normalized,
+        displayRegNumber: first.vehicleRegNumber,
+        existingCertificateId: first.id,
+        existingCertificateNumber: first.certificateNumber,
+        existingBrand: resolveCertificateBrand(first),
+        existingOwnerName: first.ownerName,
+        existingVehicleSummary: `${first.make} ${first.model} (${first.manufactureYear})`,
+        existingIssueDate: first.issueDate,
+        existingStatus: first.status,
+        source: 'historical_certificates',
+      };
+    }
+
+    return null;
+  }
+
+  // Authenticated read-only duplicate vehicle registration lookup (pre-issuance review)
+  router.get('/certificates/check-registration', requireAuth, async (req: AuthedRequest, res) => {
+    const store = getStore();
+    const rawReg = sanitizeText(req.query.vehicleRegNumber, 40);
+    const normalized = normalizeVehicleRegNumber(rawReg);
+    if (!normalized) {
+      res.json({ duplicate: false, normalizedRegNumber: '', match: null });
+      return;
+    }
+    try {
+      const match = await findDuplicateVehicleRegistration(store, rawReg);
+      res.json({
+        duplicate: Boolean(match),
+        normalizedRegNumber: normalized,
+        match,
+      });
+    } catch (err) {
+      logSystemDiagnostic({
+        code: 'FIRESTORE_READ_FAILURE',
+        route: req.originalUrl,
+        ip: getClientIp(req),
+        role: req.session?.role,
+        detail: err instanceof Error ? err.message : 'check_registration_failed',
+      });
+      res.status(503).json({
+        error: 'Unable to check vehicle registration registry right now. Please retry.',
+        code: 'FIRESTORE_READ_FAILURE',
+      });
+    }
+  });
 
   // Authenticated secret-free diagnostic endpoint for client-side PDF generation failures
   router.post('/diagnostics/pdf-failure', requireAuth, (req: AuthedRequest, res: Response) => {
@@ -1850,6 +1986,12 @@ export function createApiApp(): express.Express {
     };
 
     const updates = validated.data;
+    const nextVersion = existing.version + 1;
+    const nextPdfStoragePath = buildImmutablePdfStoragePath(
+      existing.id,
+      nextVersion,
+      existing.certificateNumber
+    );
     const nextCertBase: Omit<CertificateRecord, 'canonicalHash'> = {
       ...existing,
       brand: existingBrand,
@@ -1860,6 +2002,7 @@ export function createApiApp(): express.Express {
       idProofType: updates.idProofType ?? '',
       idProofNumber: updates.idProofNumber ?? '',
       vehicleRegNumber: updates.vehicleRegNumber,
+      normalizedVehicleRegNumber: normalizeVehicleRegNumber(updates.vehicleRegNumber),
       make: updates.make,
       model: updates.model,
       manufactureYear: updates.manufactureYear,
@@ -1868,8 +2011,9 @@ export function createApiApp(): express.Express {
       unhideChassisEngine: updates.unhideChassisEngine === true,
       rtoAuthority: existing.rtoAuthority ?? '',
       remarks: updates.remarks ?? '',
-      version: existing.version + 1,
+      version: nextVersion,
       qrToken: generateQrToken(),
+      pdfStoragePath: nextPdfStoragePath,
       updatedAt: now,
       originalRecord: preservedOriginal,
       versionHistory: existing.versionHistory ?? [],
@@ -1880,7 +2024,37 @@ export function createApiApp(): express.Express {
       ...nextCertBase,
       canonicalHash: nextCanonicalHash,
     });
-    const changedFields = computeChangedCertificateFields(previousFields, nextFields);
+    const fieldDiffs = computeCertificateFieldDiffs(previousFields, nextFields);
+    const changedFields = fieldDiffs.map((d) => d.field);
+
+    const existingPdfVersions: CertificatePdfVersionRef[] =
+      existing.pdfVersions && existing.pdfVersions.length > 0
+        ? existing.pdfVersions
+        : [
+            {
+              version: existing.version,
+              storagePath:
+                existing.pdfStoragePath ??
+                buildImmutablePdfStoragePath(
+                  existing.id,
+                  existing.version,
+                  existing.certificateNumber
+                ),
+              generatedAt: existing.updatedAt,
+              canonicalHash: existing.canonicalHash,
+              ...(existing.driveFileId ? { driveFileId: existing.driveFileId } : {}),
+            },
+          ];
+
+    const nextPdfVersions: CertificatePdfVersionRef[] = [
+      ...existingPdfVersions,
+      {
+        version: nextVersion,
+        storagePath: nextPdfStoragePath,
+        generatedAt: now,
+        canonicalHash: nextCanonicalHash,
+      },
+    ];
 
     const snapshot = {
       version: existing.version,
@@ -1889,6 +2063,7 @@ export function createApiApp(): express.Express {
       actorRole: req.session!.role,
       reason,
       changedFields,
+      fieldDiffs,
       previousCanonicalHash: existing.canonicalHash,
       newCanonicalHash: nextCanonicalHash,
       previousData: previousFields,
@@ -1896,6 +2071,7 @@ export function createApiApp(): express.Express {
 
     const updated: CertificateRecord = {
       ...nextCertBase,
+      pdfVersions: nextPdfVersions,
       versionHistory: [snapshot, ...(existing.versionHistory ?? [])],
       canonicalHash: nextCanonicalHash,
     };
@@ -1913,8 +2089,10 @@ export function createApiApp(): express.Express {
       event: 'MODIFIED',
       reason,
       changedFields,
+      fieldDiffs,
       previousCanonicalHash: existing.canonicalHash,
       canonicalHash: nextCanonicalHash,
+      pdfStoragePath: nextPdfStoragePath,
       data: nextFields,
     };
     try {
@@ -1932,12 +2110,14 @@ export function createApiApp(): express.Express {
       certificateNumber: updated.certificateNumber,
       reason,
       ipAddress: getClientIp(req),
+      fieldDiffs,
       metadata: {
         brand: existingBrand,
         previousVersion: existing.version,
         newVersion: updated.version,
         changedFieldsCount: changedFields.length,
         changedFields: changedFields.join(', '),
+        pdfStoragePath: nextPdfStoragePath,
       },
     });
 
@@ -2112,6 +2292,131 @@ export function createApiApp(): express.Express {
     const input = validated.data;
     const now = new Date().toISOString();
     const driveReady = settings.driveSyncEnabled && isDriveConfigured(settings.driveFolderId);
+    const normalizedVehReg = normalizeVehicleRegNumber(input.vehicleRegNumber);
+
+    // Permanent Vehicle Registration Number Duplicate Detection BEFORE issuance
+    // Checks BOTH permanent vehicle_registration_registry AND historical certificates.
+    let duplicateMatch: DuplicateRegistrationMatch | null = null;
+    try {
+      if (normalizedVehReg) {
+        duplicateMatch = await findDuplicateVehicleRegistration(store, input.vehicleRegNumber);
+      }
+    } catch (err) {
+      logSystemDiagnostic({
+        code: 'FIRESTORE_READ_FAILURE',
+        route: req.originalUrl,
+        ip,
+        role: req.session?.role,
+        detail: err instanceof Error ? err.message : 'Unable to check vehicle registration registry',
+      });
+      res.status(503).json({
+        error: 'Unable to verify vehicle registration uniqueness against Firestore. Please retry.',
+        code: 'FIRESTORE_READ_FAILURE',
+      });
+      return;
+    }
+
+    const rawOverride = (req.body as Record<string, unknown>)?.duplicateOverride as
+      | {
+          ownerPassword?: unknown;
+          reason?: unknown;
+          acknowledgedCertificateNumber?: unknown;
+        }
+      | undefined;
+
+    let approvedOverrideMeta:
+      | {
+          existingMatch: DuplicateRegistrationMatch;
+          approvedBy: string;
+          reason: string;
+          approvedAt: string;
+        }
+      | undefined;
+
+    if (duplicateMatch) {
+      if (!rawOverride || typeof rawOverride !== 'object') {
+        try {
+          await store.addAuditLog({
+            id: generateRecordId('aud'),
+            timestamp: now,
+            actor: req.session!.username,
+            actorRole: req.session!.role,
+            action: 'DUPLICATE_REG_BLOCKED',
+            certificateId: duplicateMatch.existingCertificateId,
+            certificateNumber: duplicateMatch.existingCertificateNumber,
+            reason: `Automatic issuance stopped: vehicle registration ${input.vehicleRegNumber} already exists on ${duplicateMatch.existingCertificateNumber}`,
+            ipAddress: ip,
+            metadata: {
+              requestedBrand,
+              normalizedVehicleRegNumber: normalizedVehReg,
+              existingCertificateNumber: duplicateMatch.existingCertificateNumber,
+            },
+          });
+        } catch {
+          // non-fatal
+        }
+        res.status(409).json({
+          error: `Vehicle registration number ${input.vehicleRegNumber} already has an issued certificate (${duplicateMatch.existingCertificateNumber}). Automatic issuance has been stopped for owner review.`,
+          code: 'DUPLICATE_VEHICLE_REGISTRATION',
+          existingCertificate: duplicateMatch,
+        });
+        return;
+      }
+
+      // Separate Owner-Authorized Exception Workflow
+      const overridePassword =
+        typeof rawOverride.ownerPassword === 'string' ? rawOverride.ownerPassword : '';
+      const overrideReason = sanitizeText(rawOverride.reason, 400);
+      const acknowledgedCertNo = sanitizeText(
+        rawOverride.acknowledgedCertificateNumber,
+        40
+      ).toUpperCase();
+
+      if (!overrideReason || overrideReason.length < 8) {
+        res.status(400).json({
+          error:
+            'Owner-authorized duplicate registration exception requires a written reason (at least 8 characters).',
+          code: 'DUPLICATE_OVERRIDE_REASON_REQUIRED',
+          existingCertificate: duplicateMatch,
+        });
+        return;
+      }
+
+      if (
+        !acknowledgedCertNo ||
+        acknowledgedCertNo !== duplicateMatch.existingCertificateNumber.toUpperCase()
+      ) {
+        res.status(400).json({
+          error: `Owner-authorized exception requires confirming the existing certificate number (${duplicateMatch.existingCertificateNumber}).`,
+          code: 'DUPLICATE_OVERRIDE_ACK_REQUIRED',
+          existingCertificate: duplicateMatch,
+        });
+        return;
+      }
+
+      const credRes = await resolveAuthoritativeCredentials(store);
+      if (
+        !credRes.ok ||
+        !credRes.creds ||
+        !overridePassword ||
+        !verifyPassword(overridePassword, credRes.creds.mainAdminPasswordHash)
+      ) {
+        res.status(403).json({
+          error:
+            'Invalid Main Core Admin owner password. Duplicate registration exception requires owner authorization.',
+          code: 'DUPLICATE_OVERRIDE_AUTH_FAILED',
+          existingCertificate: duplicateMatch,
+        });
+        return;
+      }
+
+      approvedOverrideMeta = {
+        existingMatch: duplicateMatch,
+        approvedBy: `main_admin (via ${req.session!.username})`,
+        reason: overrideReason,
+        approvedAt: now,
+      };
+    }
 
     // Retry up to 8 times if a random number collides concurrently
     let candidateCertNo = input.certificateNumber;
@@ -2153,8 +2458,19 @@ export function createApiApp(): express.Express {
         }
       }
 
+      // Pre-save consistency validation: brand strictly matches allocated certificate & scrapping prefixes
+      if (
+        !isValidCertificateNumberFormat(candidateCertNo, requestedBrand) ||
+        !isValidScrappingRegFormat(candidateRegNo, requestedBrand)
+      ) {
+        candidateCertNo = undefined;
+        candidateRegNo = undefined;
+        continue;
+      }
+
       const certId = generateRecordId('cert');
       const qrToken = generateQrToken();
+      const pdfStoragePath = buildImmutablePdfStoragePath(certId, 1, candidateCertNo);
       const baseCert: Omit<CertificateRecord, 'canonicalHash'> = {
         id: certId,
         brand: requestedBrand,
@@ -2169,6 +2485,7 @@ export function createApiApp(): express.Express {
         idProofType: input.idProofType ?? '',
         idProofNumber: input.idProofNumber ?? '',
         vehicleRegNumber: input.vehicleRegNumber,
+        normalizedVehicleRegNumber: normalizedVehReg,
         make: input.make,
         model: input.model,
         manufactureYear: input.manufactureYear,
@@ -2181,6 +2498,18 @@ export function createApiApp(): express.Express {
         facilityAddress: settings.facilityAddress,
         remarks: input.remarks ?? '',
         qrToken,
+        pdfStoragePath,
+        ...(approvedOverrideMeta
+          ? {
+              duplicateOverrideOfCertificateId:
+                approvedOverrideMeta.existingMatch.existingCertificateId,
+              duplicateOverrideOfCertificateNumber:
+                approvedOverrideMeta.existingMatch.existingCertificateNumber,
+              duplicateOverrideReason: approvedOverrideMeta.reason,
+              duplicateOverrideApprovedBy: approvedOverrideMeta.approvedBy,
+              duplicateOverrideApprovedAt: approvedOverrideMeta.approvedAt,
+            }
+          : {}),
         createdAt: now,
         updatedAt: now,
         createdBy: req.session!.username,
@@ -2206,6 +2535,14 @@ export function createApiApp(): express.Express {
 
       const certificate: CertificateRecord = {
         ...baseCert,
+        pdfVersions: [
+          {
+            version: 1,
+            storagePath: pdfStoragePath,
+            generatedAt: now,
+            canonicalHash,
+          },
+        ],
         originalRecord,
         canonicalHash,
       };
@@ -2220,9 +2557,12 @@ export function createApiApp(): express.Express {
         actor: req.session!.username,
         actorRole: req.session!.role,
         event: 'ISSUED',
-        reason: 'Original certificate issuance',
+        reason: approvedOverrideMeta
+          ? `Owner-authorized duplicate registration exception: ${approvedOverrideMeta.reason}`
+          : 'Original certificate issuance',
         changedFields: [],
         canonicalHash,
+        pdfStoragePath,
         data: initialFields,
       };
 
@@ -2231,6 +2571,25 @@ export function createApiApp(): express.Express {
           certificate,
           idempotencyKey,
           initialVersionDoc,
+          ...(approvedOverrideMeta
+            ? {
+                vehicleRegistrationOverride: {
+                  existingPrimary: {
+                    certificateId: approvedOverrideMeta.existingMatch.existingCertificateId,
+                    certificateNumber:
+                      approvedOverrideMeta.existingMatch.existingCertificateNumber,
+                    brand: approvedOverrideMeta.existingMatch.existingBrand,
+                    ownerName: approvedOverrideMeta.existingMatch.existingOwnerName,
+                    issueDate: approvedOverrideMeta.existingMatch.existingIssueDate,
+                    displayRegNumber: approvedOverrideMeta.existingMatch.displayRegNumber,
+                    registeredAt: approvedOverrideMeta.existingMatch.existingIssueDate,
+                  },
+                  approvedBy: approvedOverrideMeta.approvedBy,
+                  reason: approvedOverrideMeta.reason,
+                  approvedAt: approvedOverrideMeta.approvedAt,
+                },
+              }
+            : {}),
           auditLog: {
             id: generateRecordId('aud'),
             timestamp: now,
@@ -2244,18 +2603,70 @@ export function createApiApp(): express.Express {
               brand: requestedBrand,
               scrappingRegNumber: certificate.scrappingRegNumber,
               vehicleRegNumber: certificate.vehicleRegNumber,
+              pdfStoragePath,
+              ...(approvedOverrideMeta
+                ? {
+                    duplicateOverride: true,
+                    duplicateOverrideOf:
+                      approvedOverrideMeta.existingMatch.existingCertificateNumber,
+                  }
+                : {}),
             },
           },
         });
 
-        // Post-write durability read-back check before confirming issuance to client
+        // Post-write durability read-back verification before confirming issuance to client
         const verifiedReadBack = await store.getCertificateById(committed.id);
         if (
           !verifiedReadBack ||
+          verifiedReadBack.id !== committed.id ||
           verifiedReadBack.certificateNumber !== committed.certificateNumber ||
+          verifiedReadBack.scrappingRegNumber !== committed.scrappingRegNumber ||
+          resolveCertificateBrand(verifiedReadBack) !== requestedBrand ||
+          verifiedReadBack.ownerName !== committed.ownerName ||
+          verifiedReadBack.vehicleRegNumber !== committed.vehicleRegNumber ||
           verifiedReadBack.canonicalHash !== committed.canonicalHash
         ) {
           throw new Error('Post-write database read-back verification failed for newly issued certificate.');
+        }
+
+        if (normalizedVehReg) {
+          const regVerify = await store.getVehicleRegistrationRecord(normalizedVehReg);
+          const regLinked =
+            regVerify &&
+            (regVerify.certificateId === verifiedReadBack.id ||
+              (regVerify.exceptionCertificateIds ?? []).includes(verifiedReadBack.id));
+          if (!regLinked) {
+            throw new Error(
+              'Post-write verification failed: vehicle registration registry does not reference the saved certificate.'
+            );
+          }
+        }
+
+        if (approvedOverrideMeta) {
+          try {
+            await store.addAuditLog({
+              id: generateRecordId('aud'),
+              timestamp: now,
+              actor: approvedOverrideMeta.approvedBy,
+              actorRole: 'main_admin',
+              action: 'DUPLICATE_REG_OVERRIDE_APPROVED',
+              certificateId: verifiedReadBack.id,
+              certificateNumber: verifiedReadBack.certificateNumber,
+              reason: approvedOverrideMeta.reason,
+              ipAddress: ip,
+              metadata: {
+                brand: requestedBrand,
+                vehicleRegNumber: verifiedReadBack.vehicleRegNumber,
+                normalizedVehicleRegNumber: normalizedVehReg,
+                originalCertificateId: approvedOverrideMeta.existingMatch.existingCertificateId,
+                originalCertificateNumber:
+                  approvedOverrideMeta.existingMatch.existingCertificateNumber,
+              },
+            });
+          } catch {
+            // Primary audit log already persisted atomically
+          }
         }
 
         // Fire-and-forget optional Google Drive sync (never blocks issuance response)
@@ -2271,6 +2682,18 @@ export function createApiApp(): express.Express {
         });
         return;
       } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'DUPLICATE_VEHICLE_REGISTRATION') {
+          const raceMatch = await findDuplicateVehicleRegistration(
+            store,
+            input.vehicleRegNumber
+          ).catch(() => null);
+          res.status(409).json({
+            error: `Vehicle registration number ${input.vehicleRegNumber} was concurrently registered${raceMatch ? ` on certificate ${raceMatch.existingCertificateNumber}` : ''}. Automatic issuance has been stopped for owner review.`,
+            code: 'DUPLICATE_VEHICLE_REGISTRATION',
+            existingCertificate: raceMatch,
+          });
+          return;
+        }
         if ((err as NodeJS.ErrnoException)?.code === 'NUMBER_COLLISION') {
           logSystemDiagnostic({
             code: 'CERTIFICATE_RESERVATION_FAILURE',
@@ -2517,8 +2940,14 @@ export function createApiApp(): express.Express {
       unhideChassisEngine: updates.unhideChassisEngine === true,
       rtoAuthority: existing.rtoAuthority ?? '',
       remarks: updates.remarks ?? '',
+      normalizedVehicleRegNumber: normalizeVehicleRegNumber(updates.vehicleRegNumber),
       version: existing.version + 1,
       qrToken: generateQrToken(),
+      pdfStoragePath: buildImmutablePdfStoragePath(
+        existing.id,
+        existing.version + 1,
+        existing.certificateNumber
+      ),
       updatedAt: now,
       originalRecord: preservedOriginal,
       versionHistory: existing.versionHistory ?? [],
@@ -2529,7 +2958,37 @@ export function createApiApp(): express.Express {
       ...nextCertBase,
       canonicalHash: nextCanonicalHash,
     });
-    const changedFields = computeChangedCertificateFields(previousFields, nextFields);
+    const fieldDiffs = computeCertificateFieldDiffs(previousFields, nextFields);
+    const changedFields = fieldDiffs.map((d) => d.field);
+
+    const existingPdfVersions: CertificatePdfVersionRef[] =
+      existing.pdfVersions && existing.pdfVersions.length > 0
+        ? existing.pdfVersions
+        : [
+            {
+              version: existing.version,
+              storagePath:
+                existing.pdfStoragePath ??
+                buildImmutablePdfStoragePath(
+                  existing.id,
+                  existing.version,
+                  existing.certificateNumber
+                ),
+              generatedAt: existing.updatedAt,
+              canonicalHash: existing.canonicalHash,
+              ...(existing.driveFileId ? { driveFileId: existing.driveFileId } : {}),
+            },
+          ];
+
+    const nextPdfVersions: CertificatePdfVersionRef[] = [
+      ...existingPdfVersions,
+      {
+        version: nextCertBase.version,
+        storagePath: nextCertBase.pdfStoragePath!,
+        generatedAt: now,
+        canonicalHash: nextCanonicalHash,
+      },
+    ];
 
     const snapshot = {
       version: existing.version,
@@ -2538,6 +2997,7 @@ export function createApiApp(): express.Express {
       actorRole: req.session!.role,
       reason,
       changedFields,
+      fieldDiffs,
       previousCanonicalHash: existing.canonicalHash,
       newCanonicalHash: nextCanonicalHash,
       previousData: previousFields,
@@ -2545,6 +3005,7 @@ export function createApiApp(): express.Express {
 
     const updated: CertificateRecord = {
       ...nextCertBase,
+      pdfVersions: nextPdfVersions,
       versionHistory: [snapshot, ...(existing.versionHistory ?? [])],
       canonicalHash: nextCanonicalHash,
     };
@@ -2563,8 +3024,10 @@ export function createApiApp(): express.Express {
         event: 'MODIFIED',
         reason,
         changedFields,
+        fieldDiffs,
         previousCanonicalHash: existing.canonicalHash,
         canonicalHash: nextCanonicalHash,
+        pdfStoragePath: updated.pdfStoragePath,
         data: nextFields,
       });
     } catch {
@@ -2580,12 +3043,14 @@ export function createApiApp(): express.Express {
       certificateNumber: updated.certificateNumber,
       reason,
       ipAddress: getClientIp(req),
+      fieldDiffs,
       metadata: {
         brand: existingBrand,
         previousVersion: existing.version,
         newVersion: updated.version,
         changedFieldsCount: changedFields.length,
         changedFields: changedFields.join(', '),
+        pdfStoragePath: updated.pdfStoragePath ?? '',
       },
     });
 
@@ -3002,14 +3467,27 @@ export function createApiApp(): express.Express {
   // Owner-Only Full Authoritative Registry JSON Export
   router.get('/admin/export', requireMainAdmin, async (req: AuthedRequest, res) => {
     const store = getStore();
-    const [certificates, reserved, settings] = await Promise.all([
-      store.getAllCertificates(),
-      store.getAllReservedNumbers(),
-      store.getSettings(),
-    ]);
+    const [certificates, reserved, vehicleRegistrationRegistry, certificateVersions, settings] =
+      await Promise.all([
+        store.getAllCertificates(),
+        store.getAllReservedNumbers(),
+        store.getAllVehicleRegistrationRecords().catch(() => []),
+        store.getAllCertificateVersions().catch(() => []),
+        store.getSettings(),
+      ]);
     const exportedAt = new Date().toISOString();
+    const pdfReferences = certificates.map((c) => ({
+      certificateId: c.id,
+      certificateNumber: c.certificateNumber,
+      brand: resolveCertificateBrand(c),
+      version: c.version,
+      pdfStoragePath: c.pdfStoragePath ?? null,
+      pdfVersions: c.pdfVersions ?? [],
+      driveFileId: c.driveFileId ?? null,
+      driveSyncStatus: c.driveSyncStatus,
+    }));
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt,
       exportedBy: req.session!.username,
       storageMode: store.mode,
@@ -3022,10 +3500,15 @@ export function createApiApp(): express.Express {
         ).length,
         reservedCertNumbers: reserved.certNumbers.length,
         reservedRegNumbers: reserved.regNumbers.length,
+        vehicleRegistrationRegistry: vehicleRegistrationRegistry.length,
+        certificateVersions: certificateVersions.length,
       },
       certificates,
       reservedCertNumbers: reserved.certNumbers,
       reservedRegNumbers: reserved.regNumbers,
+      vehicleRegistrationRegistry,
+      certificateVersions,
+      pdfReferences,
       settings,
     };
     const json = JSON.stringify(payload, null, 2);
@@ -3533,6 +4016,119 @@ export function createApiApp(): express.Express {
       recentErrors: errors,
       driveLogs,
     });
+  });
+
+  // Owner-Only, Secret-Free Configuration Health Check (Read-Only, Zero Secret Exposure)
+  router.get('/admin/config-health', requireMainAdmin, async (_req, res) => {
+    const store = getStore();
+    const [probe, rawCreds] = await Promise.all([
+      store.ping(),
+      store.getCredentials().catch(() => null),
+    ]);
+
+    const mainAdminEnvVarSet = Boolean(normalizeEnvCredentialValue(process.env.MAIN_ADMIN_PASSWORD));
+    const protectedEnvVarSet = Boolean(
+      normalizeEnvCredentialValue(process.env.ADMIN_PROTECTED_PASSWORD) ||
+        normalizeEnvCredentialValue(process.env.ADMIN_DELETE_PASSWORD)
+    );
+
+    const authoritativeSource: AdminConfigHealth['mainAdminCredentialSource']['authoritativeSource'] =
+      rawCreds
+        ? 'firestore_admins_primary_credentials'
+        : hasEnvCredentialsConfigured()
+          ? 'env_bootstrap_pending'
+          : 'unconfigured';
+
+    let mainAdminHashFormat: AdminConfigHealth['mainAdminHashFormat'] = { status: 'missing' };
+    if (rawCreds?.mainAdminPasswordHash) {
+      const check = validateScryptHashFormat(rawCreds.mainAdminPasswordHash);
+      mainAdminHashFormat = check.valid
+        ? { status: 'valid' }
+        : { status: 'invalid', reason: check.reason };
+    } else if (!rawCreds && mainAdminEnvVarSet) {
+      const envVal = normalizeEnvCredentialValue(process.env.MAIN_ADMIN_PASSWORD);
+      if (envVal.startsWith('scrypt$')) {
+        const check = validateScryptHashFormat(envVal);
+        mainAdminHashFormat = check.valid
+          ? { status: 'valid' }
+          : { status: 'invalid', reason: check.reason };
+      } else {
+        mainAdminHashFormat = { status: 'valid' };
+      }
+    }
+
+    let protectedActionHashFormat: AdminConfigHealth['protectedActionHashFormat'] = { status: 'missing' };
+    const storedProtectedHash = rawCreds?.protectedPasswordHash || rawCreds?.deletePasswordHash;
+    if (storedProtectedHash) {
+      const check = validateScryptHashFormat(storedProtectedHash);
+      protectedActionHashFormat = check.valid
+        ? { status: 'valid' }
+        : { status: 'invalid', reason: check.reason };
+    } else if (!rawCreds && (protectedEnvVarSet || mainAdminEnvVarSet)) {
+      const envProt =
+        normalizeEnvCredentialValue(process.env.ADMIN_PROTECTED_PASSWORD) ||
+        normalizeEnvCredentialValue(process.env.ADMIN_DELETE_PASSWORD) ||
+        normalizeEnvCredentialValue(process.env.MAIN_ADMIN_PASSWORD);
+      if (envProt.startsWith('scrypt$')) {
+        const check = validateScryptHashFormat(envProt);
+        protectedActionHashFormat = check.valid
+          ? { status: 'valid' }
+          : { status: 'invalid', reason: check.reason };
+      } else {
+        protectedActionHashFormat = { status: 'valid' };
+      }
+    }
+
+    const pinConfig = getConfiguredScrapRoutePin();
+    const scrapRoutePin: AdminConfigHealth['scrapRoutePin'] = !pinConfig.configured
+      ? { status: 'missing', sourceEnvVar: null, mode: null }
+      : !pinConfig.valid
+        ? {
+            status: 'invalid_format',
+            sourceEnvVar: pinConfig.source,
+            mode: 'scrypt',
+            reason: pinConfig.reason,
+          }
+        : {
+            status: 'configured',
+            sourceEnvVar: pinConfig.source,
+            mode: pinConfig.mode,
+          };
+
+    const sessionSecret = getSessionSecretStatus();
+    const deploymentContext: AdminConfigHealth['deploymentContext'] =
+      process.env.VERCEL_ENV === 'production'
+        ? 'vercel_production'
+        : process.env.VERCEL_ENV === 'preview' || process.env.VERCEL === '1'
+          ? 'vercel_preview'
+          : 'local_or_custom';
+
+    const payload: AdminConfigHealth = {
+      checkedAt: new Date().toISOString(),
+      deploymentContext,
+      mainAdminCredentialSource: {
+        status: rawCreds?.mainAdminPasswordHash || mainAdminEnvVarSet ? 'configured' : 'missing',
+        authoritativeSource,
+        mainAdminEnvVarSet,
+        protectedEnvVarSet,
+        staleEnvVarsIgnored: Boolean(rawCreds && (mainAdminEnvVarSet || protectedEnvVarSet)),
+      },
+      mainAdminHashFormat,
+      protectedActionHashFormat,
+      scrapRoutePin,
+      sessionSigningSecret: sessionSecret,
+      firebaseConnection: {
+        status: store.mode === 'firestore' && probe.ok ? 'connected' : 'failed',
+        storageMode: store.mode,
+        projectId: store.projectId,
+        databaseId: store.databaseId,
+        latencyMs: probe.latencyMs,
+        message: probe.message,
+      },
+    };
+
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.json(payload);
   });
 
   router.post('/admin/drive-sync/:id/retry', requireMainAdmin, async (req, res) => {

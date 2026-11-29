@@ -672,10 +672,47 @@ function drawIntroParagraph(
   });
 }
 
+export function assertAuthoritativeCertificateRecord(cert: CertificateRecord): void {
+  if (!cert || typeof cert !== 'object') {
+    throw new Error('Cannot generate PDF: certificate record is missing.');
+  }
+  const requiredFields: Array<[string, unknown]> = [
+    ['id', cert.id],
+    ['certificateNumber', cert.certificateNumber],
+    ['scrappingRegNumber', cert.scrappingRegNumber],
+    ['ownerName', cert.ownerName],
+    ['vehicleRegNumber', cert.vehicleRegNumber],
+    ['make', cert.make],
+    ['model', cert.model],
+    ['issueDate', cert.issueDate],
+    ['canonicalHash', cert.canonicalHash],
+  ];
+  for (const [field, val] of requiredFields) {
+    if (typeof val !== 'string' || !val.trim()) {
+      throw new Error(
+        `Cannot generate PDF: authoritative Firestore certificate field "${field}" is missing.`
+      );
+    }
+  }
+  const brand = getCertificateBrand(cert);
+  const certNoUpper = cert.certificateNumber.trim().toUpperCase();
+  if (brand === 'scrap_route' && !certNoUpper.startsWith('SR/')) {
+    throw new Error(
+      `Cannot generate PDF: Scrap Route brand mismatch for certificate number ${cert.certificateNumber}.`
+    );
+  }
+  if (brand === 'parivahan' && certNoUpper.startsWith('SR/')) {
+    throw new Error(
+      `Cannot generate PDF: Parivahan brand mismatch for certificate number ${cert.certificateNumber}.`
+    );
+  }
+}
+
 export async function buildCertificatePdfDoc(
   cert: CertificateRecord,
   options?: PdfBrandingOptions
 ): Promise<{ doc: jsPDF; fileName: string; verifyUrl: string }> {
+  assertAuthoritativeCertificateRecord(cert);
   const brand = getCertificateBrand(cert);
   const isScrapRoute = brand === 'scrap_route';
   const palette = getBrandPalette(brand);

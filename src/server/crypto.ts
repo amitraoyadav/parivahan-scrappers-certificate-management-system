@@ -51,6 +51,23 @@ function getSessionSecret(): Buffer {
   return crypto.createHash('sha256').update(ephemeralFallbackSecret).digest();
 }
 
+export function getSessionSecretStatus(): {
+  status: 'configured' | 'missing';
+  activeFallback: 'none' | 'firebase_service_account_hmac' | 'ephemeral_dev_only';
+} {
+  const configured = stripWrappingQuotes(process.env.ADMIN_SESSION_SECRET);
+  if (configured.length >= 16) {
+    return { status: 'configured', activeFallback: 'none' };
+  }
+  const fbProject = stripWrappingQuotes(process.env.FIREBASE_PROJECT_ID);
+  const fbEmail = stripWrappingQuotes(process.env.FIREBASE_CLIENT_EMAIL);
+  const fbKey = stripWrappingQuotes(process.env.FIREBASE_PRIVATE_KEY).replace(/\\n/g, '\n');
+  if (fbProject && fbEmail && fbKey.length >= 64) {
+    return { status: 'missing', activeFallback: 'firebase_service_account_hmac' };
+  }
+  return { status: 'missing', activeFallback: 'ephemeral_dev_only' };
+}
+
 export function generateSessionId(): string {
   return `sess_${crypto.randomBytes(24).toString('hex')}`;
 }
@@ -397,4 +414,35 @@ export function computeSha256(data: string): string {
 
 export function maskSensitiveNumber(value: string): string {
   return maskVehicleIdNumber(value);
+}
+
+/**
+ * Normalizes vehicle registration numbers consistently for duplicate detection
+ * (uppercase, stripping spaces/hyphens/punctuation) while allowing the original
+ * entered display format to remain untouched on the certificate record.
+ */
+export function normalizeVehicleRegNumber(raw: string): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Builds an immutable PDF storage reference anchored to the immutable Firestore
+ * certificate ID and version number (never customer name or registration alone).
+ */
+export function buildImmutablePdfStoragePath(
+  certificateId: string,
+  version: number,
+  certificateNumber: string
+): string {
+  const safeId = certificateId.trim().replace(/[^A-Za-z0-9_-]/g, '_');
+  const safeCertNo = certificateNumber
+    .trim()
+    .toUpperCase()
+    .replace(/[\\/]+/g, '-')
+    .replace(/[^A-Za-z0-9._-]/g, '-');
+  const safeVer = Math.max(1, Math.floor(Number(version) || 1));
+  return `certificates/${safeId}/v${safeVer}/${safeCertNo}.pdf`;
 }
