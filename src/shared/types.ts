@@ -503,6 +503,8 @@ export interface DashboardStats {
 
 export interface AdminConfigHealth {
   checkedAt: string;
+  authEngineVersion?: string;
+  deploymentCommit?: string | null;
   deploymentContext: 'vercel_production' | 'vercel_preview' | 'local_or_custom';
   mainAdminCredentialSource: {
     status: 'configured' | 'missing';

@@ -573,7 +573,13 @@ async function runTests(): Promise<void> {
       '✓ 29. Multi-device independent Maker sessions (desktop/laptop/mobile), expired-cooldown reset, cross-instance serverless lockouts, admin lockout reset & Scrap Route PIN parity verified'
     );
 
-    console.log('\nALL 29 ISOLATED STAGING, PERMANENT REGISTRY, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, LOCKOUT, MULTI-DEVICE, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
+    // 30. Production Login Hardening (Unicode/BOM/CR-LF normalization, stored hash cleanup, Firestore env quotes, serverless body parsing & authEngineVersion diagnostics)
+    await runProductionLoginHardeningTests();
+    console.log(
+      '✓ 30. Production login hardening (Unicode/BOM/CR-LF input normalization, space preservation, stored scrypt hash cleanup, quoted Firestore env vars, serverless body parsing & enriched diagnostics) verified'
+    );
+
+    console.log('\nALL 30 ISOLATED STAGING, PERMANENT REGISTRY, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, LOCKOUT, MULTI-DEVICE, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -4586,6 +4592,193 @@ async function runLockoutMultiDeviceAndServerlessTests(): Promise<void> {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    clearAllAuthFailures();
+    resetStoreForTesting();
+  }
+}
+
+async function runProductionLoginHardeningTests(): Promise<void> {
+  const {
+    hashPassword,
+    normalizeAuthPasswordInput,
+    normalizeAuthUsernameInput,
+    normalizeStoredScryptHash,
+    validateScryptHashFormat,
+    verifyPassword,
+  } = await import('../src/server/crypto.js');
+  const { getStore, normalizeFirestoreEnvValue, resetStoreForTesting } = await import(
+    '../src/server/store.js'
+  );
+  const { clearAllAuthFailures } = await import('../src/server/rateLimit.js');
+
+  // 1. Firestore env var quote & escaped-newline normalization
+  assert.equal(normalizeFirestoreEnvValue('"crm-certificates"\\n'), 'crm-certificates');
+  assert.equal(normalizeFirestoreEnvValue("'(default)'\\r\\n"), '(default)');
+  assert.equal(
+    normalizeFirestoreEnvValue('\uFEFF "sa@proj.iam.gserviceaccount.com" '),
+    'sa@proj.iam.gserviceaccount.com'
+  );
+
+  // 2. Password & username normalization: strips invisible BOM/ZWSP/CR-LF, preserves intentional spaces
+  assert.equal(normalizeAuthUsernameInput('\uFEFF pscrappers\u200B '), 'pscrappers');
+  assert.equal(normalizeAuthPasswordInput('\uFEFFPass With Space\u200B\r\n'), 'Pass With Space');
+  const spacePass = 'My Pass With Space 99';
+  const spaceHash = hashPassword(spacePass);
+  assert.equal(verifyPassword(`\uFEFF${spacePass}\r\n`, spaceHash), true);
+  assert.equal(verifyPassword('MyPassWithSpace99', spaceHash), false, 'Intentional spaces must not be stripped');
+
+  // 3. Stored scrypt hash normalization cleans accidental whitespace/escaped \$ ONLY if valid scrypt
+  const rawValidHash = hashPassword('ScrapTest@123');
+  const escapedHash = rawValidHash.replace(/\$/g, '\\$');
+  assert.equal(normalizeStoredScryptHash(`  \uFEFF${rawValidHash}\n  `), rawValidHash);
+  assert.equal(normalizeStoredScryptHash(escapedHash), rawValidHash);
+  assert.equal(validateScryptHashFormat(normalizeStoredScryptHash(escapedHash)).valid, true);
+  assert.equal(
+    validateScryptHashFormat(normalizeStoredScryptHash('corrupted_plaintext_value')).valid,
+    false,
+    'Corrupted non-scrypt hashes must remain invalid'
+  );
+
+  // 4. End-to-end API tests: /api/health authEngineVersion, invisible-char login, enriched secret-free diagnostics
+  resetStoreForTesting();
+  clearAllAuthFailures();
+  const store = getStore();
+  const makerPass = 'TestMaker#2026';
+  const adminPass = 'TestAdmin#2026';
+  await store.saveCredentials({
+    makerUsername: 'pscrappers',
+    makerPasswordHash: hashPassword(makerPass),
+    mainAdminPasswordHash: hashPassword(adminPass),
+    protectedPasswordHash: hashPassword(adminPass),
+    deletePasswordHash: hashPassword(adminPass),
+    sessionVersion: 3,
+    bootstrappedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+
+  const capturedLogs: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    capturedLogs.push(args.map(String).join(' '));
+  };
+
+  const app = createApiApp();
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = srv.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const origin = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Health exposes exact authEngineVersion and deploymentCommit without leaking any secrets
+    const healthRes = await fetch(`${origin}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
+    assert.equal(healthJson.authEngineVersion, '2026-04-firestore-scrypt-v2');
+    assert.ok('deploymentCommit' in healthJson, '/api/health must include deploymentCommit');
+
+    // Maker login succeeds with BOM/zero-width/newline copy-paste artifacts
+    const makerOk = await fetch(`${origin}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({
+        username: '\uFEFF PScrappers\u200B ',
+        password: `\uFEFF${makerPass}\r\n`,
+      }),
+    });
+    assert.equal(makerOk.status, 200, 'Normalized Maker login should succeed');
+
+    // Pre-buffered serverless string/Buffer req.body JSON handling (simulates Vercel runtime)
+    const preBufferedRes = await new Promise<{ status: number; body: Record<string, unknown> }>(
+      (resolve, reject) => {
+        const fakeReq = {
+          method: 'POST',
+          url: '/api/auth/login',
+          originalUrl: '/api/auth/login',
+          headers: {
+            'x-requested-with': 'XMLHttpRequest',
+            host: '127.0.0.1',
+          },
+          socket: { remoteAddress: '127.0.0.1' },
+          body: JSON.stringify({ username: 'pscrappers', password: makerPass }),
+          _body: true,
+        } as unknown as Parameters<typeof app>[0];
+        let statusCode = 200;
+        const headers = new Map<string, unknown>();
+        const fakeResObj = {
+          statusCode: 200,
+          setHeader(k: string, v: unknown) {
+            headers.set(k.toLowerCase(), v);
+            return fakeResObj;
+          },
+          getHeader(k: string) {
+            return headers.get(k.toLowerCase());
+          },
+          cookie() {
+            return fakeResObj;
+          },
+          clearCookie() {
+            return fakeResObj;
+          },
+          status(code: number) {
+            statusCode = code;
+            fakeResObj.statusCode = code;
+            return fakeResObj;
+          },
+          json(payload: Record<string, unknown>) {
+            resolve({ status: statusCode, body: payload });
+            return fakeResObj;
+          },
+          end() {
+            resolve({ status: statusCode, body: {} });
+            return fakeResObj;
+          },
+        };
+        const fakeRes = fakeResObj as unknown as Parameters<typeof app>[1];
+        app(fakeReq, fakeRes, (err?: unknown) => {
+          if (err) reject(err);
+        });
+      }
+    );
+    assert.equal(preBufferedRes.status, 200, 'Pre-buffered string JSON req.body must authenticate');
+    assert.equal(typeof preBufferedRes.body.token, 'string');
+
+    // Main Core Admin unlock succeeds with invisible copy-paste artifacts and returns config-health with authEngineVersion + deploymentCommit
+    const adminOk = await fetch(`${origin}/api/auth/admin-unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ password: `\uFEFF${adminPass}\n` }),
+    });
+    assert.equal(adminOk.status, 200);
+    const adminJson = (await adminOk.json()) as { token: string };
+    const cfgRes = await fetch(`${origin}/api/admin/config-health`, {
+      headers: { Authorization: `Bearer ${adminJson.token}`, 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    assert.equal(cfgRes.status, 200);
+    const cfgJson = (await cfgRes.json()) as Record<string, unknown>;
+    assert.equal(cfgJson.authEngineVersion, '2026-04-firestore-scrypt-v2');
+    assert.ok('deploymentCommit' in cfgJson, '/api/admin/config-health must include deploymentCommit');
+    const cfgRaw = JSON.stringify(cfgJson);
+    assert.equal(cfgRaw.includes('scrypt$'), false, 'config-health must never expose password hashes');
+    assert.equal(cfgRaw.includes(adminPass), false, 'config-health must never expose passwords');
+
+    // Failed login emits enriched secret-free [AUTH_DIAGNOSTIC] with storageMode & sessionVersion
+    const wrongPass = 'TotallyWrong#999';
+    const failRes = await fetch(`${origin}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify({ username: 'pscrappers', password: wrongPass }),
+    });
+    assert.equal(failRes.status, 401);
+    const joined = capturedLogs.join('\n');
+    assert.ok(joined.includes('"storageMode":"staging_memory"'), 'Diagnostic should include storageMode');
+    assert.ok(joined.includes('"sessionVersion":3'), 'Diagnostic should include sessionVersion');
+    assert.ok(joined.includes('"authEngineVersion"'), 'Diagnostic should include authEngineVersion');
+    assert.equal(joined.includes(wrongPass), false, 'Diagnostic must never log attempted password');
+    assert.equal(joined.includes(makerPass), false, 'Diagnostic must never log valid password');
+  } finally {
+    console.warn = origWarn;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
     clearAllAuthFailures();
     resetStoreForTesting();
   }

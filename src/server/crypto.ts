@@ -100,9 +100,52 @@ export function validateScryptHashFormat(storedHash: unknown): PasswordHashValid
   return { valid: true, salt, keyHex };
 }
 
+export function normalizeAuthUsernameInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 60);
+}
+
+/**
+ * Normalizes password inputs without ever altering intentional characters or spaces:
+ * strips only invisible copy-paste artifacts (BOM, zero-width chars, CR/LF) and applies Unicode NFC.
+ */
+export function normalizeAuthPasswordInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060\r\n]/g, '')
+    .normalize('NFC');
+}
+
+/**
+ * Safely normalizes accidental copy-paste whitespace, BOM, or shell-escaped `scrypt\$`
+ * on a stored scrypt hash ONLY when the cleaned string is a strictly valid scrypt hash.
+ * Genuinely corrupted or non-scrypt hashes are returned unchanged so format validation flags them.
+ */
+export function normalizeStoredScryptHash(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .trim()
+    .replace(/^scrypt\\\$/i, 'scrypt$')
+    .replace(/\\\$/g, '$');
+  if (cleaned !== raw && validateScryptHashFormat(cleaned).valid) {
+    return cleaned;
+  }
+  return raw;
+}
+
 export function hashPassword(plainPassword: string): string {
+  const normalized = normalizeAuthPasswordInput(plainPassword);
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(plainPassword, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
+  const derived = crypto.scryptSync(normalized, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
   return `scrypt$${salt}$${derived.toString('hex')}`;
 }
 
@@ -112,7 +155,8 @@ export function verifyPassword(plainPassword: string, storedHash: string): boole
   if (!parsed.valid) return false;
 
   try {
-    const derived = crypto.scryptSync(plainPassword, parsed.salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
+    const normalized = normalizeAuthPasswordInput(plainPassword);
+    const derived = crypto.scryptSync(normalized, parsed.salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
     const expected = Buffer.from(parsed.keyHex, 'hex');
     if (derived.length !== expected.length) return false;
     return crypto.timingSafeEqual(derived, expected);

@@ -16,6 +16,8 @@ import type {
 import {
   computeSha256,
   generateRecordId,
+  normalizeAuthUsernameInput,
+  normalizeStoredScryptHash,
   normalizeVehicleRegNumber,
   resolveCertificateBrand,
 } from './crypto.js';
@@ -1318,7 +1320,19 @@ export class FirestoreRestStore implements RegistryStore {
   }
 
   async getCredentials(): Promise<StoredCredentials | null> {
-    return this.getDoc<StoredCredentials>('admins', 'primary_credentials');
+    const raw = await this.getDoc<StoredCredentials>('admins', 'primary_credentials');
+    if (!raw) return null;
+    return {
+      ...raw,
+      makerUsername:
+        typeof raw.makerUsername === 'string'
+          ? normalizeAuthUsernameInput(raw.makerUsername)
+          : raw.makerUsername,
+      makerPasswordHash: normalizeStoredScryptHash(raw.makerPasswordHash),
+      mainAdminPasswordHash: normalizeStoredScryptHash(raw.mainAdminPasswordHash),
+      protectedPasswordHash: normalizeStoredScryptHash(raw.protectedPasswordHash),
+      deletePasswordHash: normalizeStoredScryptHash(raw.deletePasswordHash),
+    };
   }
 
   async saveCredentials(creds: StoredCredentials): Promise<void> {
@@ -2217,12 +2231,29 @@ export function resetStoreForTesting(): void {
   singletonStore = null;
 }
 
+export function normalizeFirestoreEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  let cleaned = raw
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\u2060]/g, '')
+    .trim()
+    .replace(/(?:\\r|\\n)+$/g, '')
+    .trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2)
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.replace(/(?:\\r|\\n)+$/g, '').trim();
+}
+
 export function getStore(): RegistryStore {
   if (singletonStore) return singletonStore;
 
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
-  const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const projectId = normalizeFirestoreEnvValue(process.env.FIREBASE_PROJECT_ID);
+  const databaseId = normalizeFirestoreEnvValue(process.env.FIREBASE_DATABASE_ID) || '(default)';
+  const clientEmail = normalizeFirestoreEnvValue(process.env.FIREBASE_CLIENT_EMAIL);
   const privateKey = process.env.FIREBASE_PRIVATE_KEY?.trim();
 
   if (projectId && clientEmail && privateKey) {

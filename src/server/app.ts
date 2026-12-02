@@ -30,6 +30,8 @@ import {
   isValidCertificateNumberFormat,
   isValidScrappingRegFormat,
   maskSensitiveNumber,
+  normalizeAuthPasswordInput,
+  normalizeAuthUsernameInput,
   normalizeVehicleRegNumber,
   resolveCertificateBrand,
   signScrapRouteAuthToken,
@@ -66,6 +68,7 @@ const SESSION_COOKIE_NAME = 'ps_session';
 const SCRAP_ROUTE_COOKIE_NAME = 'ps_sr_auth';
 const SCRAP_ROUTE_AUTH_TTL_SECONDS = 2 * 60 * 60; // 2 hours
 const REMEMBER_ME_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+export const AUTH_ENGINE_VERSION = '2026-04-firestore-scrypt-v2';
 
 const VALID_ID_PROOFS = new Set<IdProofType>([
   '',
@@ -171,14 +174,29 @@ function logAuthDiagnostic(params: {
   source?: 'firestore' | 'env' | 'env_bootstrap' | 'none';
   ip: string;
   detail?: string;
+  storageMode?: string;
+  projectId?: string | null;
+  databaseId?: string | null;
+  sessionVersion?: number;
+  credentialsUpdatedAt?: string;
+  staleEnvOverridePresent?: boolean;
 }): void {
   const payload = {
     event: 'AUTH_FAILURE',
     timestamp: new Date().toISOString(),
+    authEngineVersion: AUTH_ENGINE_VERSION,
     role: params.role,
     code: params.code,
     source: params.source ?? 'none',
     ip: params.ip,
+    ...(params.storageMode ? { storageMode: params.storageMode } : {}),
+    ...(params.projectId ? { projectId: params.projectId } : {}),
+    ...(params.databaseId ? { databaseId: params.databaseId } : {}),
+    ...(typeof params.sessionVersion === 'number' ? { sessionVersion: params.sessionVersion } : {}),
+    ...(params.credentialsUpdatedAt ? { credentialsUpdatedAt: params.credentialsUpdatedAt } : {}),
+    ...(typeof params.staleEnvOverridePresent === 'boolean'
+      ? { staleEnvOverridePresent: params.staleEnvOverridePresent }
+      : {}),
     ...(params.detail ? { detail: sanitizeDiagnosticDetail(params.detail) } : {}),
   };
   console.warn(`[AUTH_DIAGNOSTIC] ${JSON.stringify(payload)}`);
@@ -946,6 +964,32 @@ export function createApiApp(): express.Express {
 
   app.use(cookieParser());
   app.use(express.json({ limit: '512kb' }));
+  // Defensive serverless body normalizer: handles pre-buffered string/Buffer JSON payloads on Vercel
+  app.use((req, _res, next) => {
+    if (typeof req.body === 'string' && req.body.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(req.body);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          req.body = parsed;
+        }
+      } catch {
+        // leave body as-is; route validation will handle it
+      }
+    } else if (Buffer.isBuffer(req.body)) {
+      const text = req.body.toString('utf8').trim();
+      if (text.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            req.body = parsed;
+          }
+        } catch {
+          // leave body as-is
+        }
+      }
+    }
+    next();
+  });
 
   const router = express.Router();
 
@@ -990,6 +1034,8 @@ export function createApiApp(): express.Express {
     res.status(probe.ok ? 200 : 503).json({
       status: probe.ok ? 'ok' : 'degraded',
       timestamp: new Date().toISOString(),
+      authEngineVersion: AUTH_ENGINE_VERSION,
+      deploymentCommit: process.env.VERCEL_GIT_COMMIT_SHA?.trim().slice(0, 7) || null,
       storageMode: store.mode,
       firestoreConnected: store.mode === 'firestore' ? probe.ok : false,
       latencyMs: probe.latencyMs,
@@ -1056,14 +1102,12 @@ export function createApiApp(): express.Express {
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const makerUsername = sanitizeText(body.makerUsername, 60);
-    const makerPassword = typeof body.makerPassword === 'string' ? body.makerPassword : '';
-    const mainAdminPassword = typeof body.mainAdminPassword === 'string' ? body.mainAdminPassword : '';
-    const protectedPassword = typeof body.protectedPassword === 'string' ? body.protectedPassword : '';
-    const deletePassword =
-      typeof body.deletePassword === 'string' && body.deletePassword.length > 0
-        ? body.deletePassword
-        : protectedPassword;
+    const makerUsername = normalizeAuthUsernameInput(body.makerUsername);
+    const makerPassword = normalizeAuthPasswordInput(body.makerPassword);
+    const mainAdminPassword = normalizeAuthPasswordInput(body.mainAdminPassword);
+    const protectedPassword = normalizeAuthPasswordInput(body.protectedPassword);
+    const rawDeletePassword = normalizeAuthPasswordInput(body.deletePassword);
+    const deletePassword = rawDeletePassword.length > 0 ? rawDeletePassword : protectedPassword;
 
     if (makerUsername.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(makerUsername)) {
       res.status(400).json({
@@ -1118,8 +1162,8 @@ export function createApiApp(): express.Express {
     const store = getStore();
     const ip = getClientIp(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const username = sanitizeText(body.username, 60);
-    const password = typeof body.password === 'string' ? body.password : '';
+    const username = normalizeAuthUsernameInput(body.username);
+    const password = normalizeAuthPasswordInput(body.password);
     const rememberMe = body.rememberMe === true;
 
     const rateKey = `maker:${ip}:${username.toLowerCase()}`;
@@ -1184,7 +1228,7 @@ export function createApiApp(): express.Express {
 
     // Authoritative check strictly against Firestore admins/primary_credentials
     // (never silently overridden by a stale ADMIN_PASSWORD or ADMIN_USERNAME env var)
-    const expectedUsername = creds.makerUsername.trim();
+    const expectedUsername = normalizeAuthUsernameInput(creds.makerUsername);
     const usernameMatches = timingSafeStringEqual(
       username.toLowerCase(),
       expectedUsername.toLowerCase()
@@ -1200,6 +1244,15 @@ export function createApiApp(): express.Express {
         code: failureCode,
         source: 'firestore',
         ip,
+        storageMode: store.mode,
+        projectId: store.projectId,
+        databaseId: store.databaseId,
+        sessionVersion: creds.sessionVersion,
+        credentialsUpdatedAt: creds.updatedAt,
+        staleEnvOverridePresent: Boolean(
+          normalizeEnvCredentialValue(process.env.ADMIN_PASSWORD) ||
+            normalizeEnvCredentialValue(process.env.ADMIN_USERNAME)
+        ),
         detail: !usernameMatches
           ? `providedLen=${username.length},expectedLen=${expectedUsername.length}`
           : 'scrypt_digest_mismatch',
@@ -1302,7 +1355,7 @@ export function createApiApp(): express.Express {
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const password = typeof body.password === 'string' ? body.password : '';
+    const password = normalizeAuthPasswordInput(body.password);
 
     const credResult = await resolveAuthoritativeCredentials(store);
     if (!credResult.ok) {
@@ -1361,6 +1414,14 @@ export function createApiApp(): express.Express {
         code: 'INCORRECT_PASSWORD',
         source: 'firestore',
         ip,
+        storageMode: store.mode,
+        projectId: store.projectId,
+        databaseId: store.databaseId,
+        sessionVersion: creds.sessionVersion,
+        credentialsUpdatedAt: creds.updatedAt,
+        staleEnvOverridePresent: Boolean(
+          normalizeEnvCredentialValue(process.env.MAIN_ADMIN_PASSWORD)
+        ),
         detail: 'main_admin_scrypt_digest_mismatch',
       });
       const failState = await recordAuthFailureShared(store, rateKey, 'main_admin');
@@ -3883,16 +3944,16 @@ export function createApiApp(): express.Express {
     const creds = credRes.creds;
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const currentMainPassword = typeof body.currentMainPassword === 'string' ? body.currentMainPassword : '';
+    const currentMainPassword = normalizeAuthPasswordInput(body.currentMainPassword);
     if (!verifyPassword(currentMainPassword, creds.mainAdminPasswordHash)) {
       res.status(403).json({ error: 'Current Main Core Admin password is incorrect.' });
       return;
     }
 
-    const nextMakerUsername = sanitizeText(body.makerUsername, 60) || creds.makerUsername;
-    const newMakerPassword = typeof body.newMakerPassword === 'string' ? body.newMakerPassword : '';
-    const newMainAdminPassword = typeof body.newMainAdminPassword === 'string' ? body.newMainAdminPassword : '';
-    const newProtectedPassword = typeof body.newProtectedPassword === 'string' ? body.newProtectedPassword : '';
+    const nextMakerUsername = normalizeAuthUsernameInput(body.makerUsername) || creds.makerUsername;
+    const newMakerPassword = normalizeAuthPasswordInput(body.newMakerPassword);
+    const newMainAdminPassword = normalizeAuthPasswordInput(body.newMainAdminPassword);
+    const newProtectedPassword = normalizeAuthPasswordInput(body.newProtectedPassword);
 
     if (
       (newMakerPassword && newMakerPassword.length < 8) ||
@@ -3983,8 +4044,8 @@ export function createApiApp(): express.Express {
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const currentMainPassword = typeof body.currentMainPassword === 'string' ? body.currentMainPassword : '';
-    const newMakerPassword = typeof body.newMakerPassword === 'string' ? body.newMakerPassword : '';
+    const currentMainPassword = normalizeAuthPasswordInput(body.currentMainPassword);
+    const newMakerPassword = normalizeAuthPasswordInput(body.newMakerPassword);
 
     if (!verifyPassword(currentMainPassword, creds.mainAdminPasswordHash)) {
       res.status(403).json({ error: 'Current Main Core Admin password is incorrect.' });
@@ -4240,6 +4301,8 @@ export function createApiApp(): express.Express {
 
     const payload: AdminConfigHealth = {
       checkedAt: new Date().toISOString(),
+      authEngineVersion: AUTH_ENGINE_VERSION,
+      deploymentCommit: process.env.VERCEL_GIT_COMMIT_SHA?.trim().slice(0, 7) || null,
       deploymentContext,
       mainAdminCredentialSource: {
         status: rawCreds?.mainAdminPasswordHash || mainAdminEnvVarSet ? 'configured' : 'missing',

@@ -7,7 +7,12 @@ import {
   validateScryptHashFormat,
   verifyPassword,
 } from '../src/server/crypto.js';
-import { FirestoreRestStore, normalizePrivateKey } from '../src/server/store.js';
+import { AUTH_ENGINE_VERSION } from '../src/server/app.js';
+import {
+  FirestoreRestStore,
+  normalizeFirestoreEnvValue,
+  normalizePrivateKey,
+} from '../src/server/store.js';
 
 /**
  * Owner-Only, Secret-Free Production Configuration Health Check & Live Verification CLI.
@@ -132,6 +137,8 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
         ? 'configured'
         : 'missing';
 
+  console.log(`Auth Engine Version   : ${String(health.authEngineVersion || 'OUTDATED DEPLOYMENT (pre-2026-04 fix)')}`);
+  console.log(`Deployment Commit     : ${String(health.deploymentCommit || 'local / not exposed')}`);
   console.log(`Firebase Connection   : ${firebaseConnected ? 'connected' : 'failed'} (${String(health.storageMode || 'unknown')}, ${String(health.latencyMs ?? '?')}ms)`);
   console.log(`Session Signing Secret: ${sessionSecretConfigured ? 'configured' : 'missing (using fallback if Firebase connected)'}`);
   console.log(`Scrap Route PIN       : ${scrapRoutePinStatus}`);
@@ -187,13 +194,16 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
     if (configHealthRes.status !== 200) {
       throw new Error(`2b. /api/admin/config-health FAILED (HTTP ${configHealthRes.status})`);
     }
-    const ch = configHealthRes.json as Record<string, Record<string, unknown>>;
+    const ch = configHealthRes.json as Record<string, unknown>;
+    const chObj = ch as Record<string, Record<string, unknown>>;
     console.log('[PASSED] 2. Main Core Admin settings & secret-free /api/admin/config-health opened');
-    console.log(`           - Main Core Admin Source : ${String(ch.mainAdminCredentialSource?.status)} (${String(ch.mainAdminCredentialSource?.authoritativeSource)})`);
-    console.log(`           - Main Core Admin Hash   : ${String(ch.mainAdminHashFormat?.status)}`);
-    console.log(`           - Scrap Route PIN        : ${String(ch.scrapRoutePin?.status)}`);
-    console.log(`           - Session Signing Secret : ${String(ch.sessionSigningSecret?.status)}`);
-    console.log(`           - Firebase Connection    : ${String(ch.firebaseConnection?.status)}`);
+    console.log(`           - Auth Engine Version    : ${String(ch.authEngineVersion || 'missing')}`);
+    console.log(`           - Deployment Commit      : ${String(ch.deploymentCommit || 'local / not exposed')}`);
+    console.log(`           - Main Core Admin Source : ${String(chObj.mainAdminCredentialSource?.status)} (${String(chObj.mainAdminCredentialSource?.authoritativeSource)})`);
+    console.log(`           - Main Core Admin Hash   : ${String(chObj.mainAdminHashFormat?.status)}`);
+    console.log(`           - Scrap Route PIN        : ${String(chObj.scrapRoutePin?.status)}`);
+    console.log(`           - Session Signing Secret : ${String(chObj.sessionSigningSecret?.status)}`);
+    console.log(`           - Firebase Connection    : ${String(chObj.firebaseConnection?.status)}`);
 
     // Snapshot certificate counts before Maker/Scrap Route checks
     const statsBefore = await call('/api/admin/stats', { token: adminToken });
@@ -201,8 +211,8 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
     const reservedBefore = Number(statsBefore.json.reservedCertNumbers ?? -1);
 
     // 3. Scrap Route PIN configuration detected
-    if (ch.scrapRoutePin?.status !== 'configured') {
-      throw new Error(`3. Scrap Route PIN configuration NOT ready (${String(ch.scrapRoutePin?.status)})`);
+    if (chObj.scrapRoutePin?.status !== 'configured') {
+      throw new Error(`3. Scrap Route PIN configuration NOT ready (${String(chObj.scrapRoutePin?.status)})`);
     }
     console.log('[PASSED] 3. Scrap Route PIN configuration detected on production server');
 
@@ -283,9 +293,9 @@ async function runLocalFirestoreConfigCheck(options: {
   testMakerLogin: boolean;
   clearLockouts: boolean;
 }): Promise<void> {
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
-  const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
+  const projectId = normalizeFirestoreEnvValue(process.env.FIREBASE_PROJECT_ID);
+  const databaseId = normalizeFirestoreEnvValue(process.env.FIREBASE_DATABASE_ID) || '(default)';
+  const clientEmail = normalizeFirestoreEnvValue(process.env.FIREBASE_CLIENT_EMAIL);
   const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
 
   const pinStatus = inspectScrapRoutePinEnv();
@@ -336,6 +346,10 @@ async function runLocalFirestoreConfigCheck(options: {
 
   console.log('\nParivahan Scrappers — Owner-Only Configuration Health Check');
   console.log('=======================================================================');
+  console.log(`Auth Engine Version               : ${AUTH_ENGINE_VERSION}`);
+  console.log(
+    `Deployment Commit                 : ${process.env.VERCEL_GIT_COMMIT_SHA?.trim().slice(0, 7) || 'local / not set'}`
+  );
   console.log(
     `Maker Username (Firestore)        : ${
       creds?.makerUsername ? creds.makerUsername : 'not found in Firestore'
@@ -395,6 +409,10 @@ async function runLocalFirestoreConfigCheck(options: {
     }`
   );
   console.log(`Firebase Connection               : ${firebaseStatus} (${firebaseDetail})`);
+  if (creds) {
+    console.log(`Firestore Session Version         : ${creds.sessionVersion}`);
+    console.log(`Firestore Credentials Updated At  : ${creds.updatedAt} (bootstrapped: ${creds.bootstrappedAt})`);
+  }
   if (activeLockoutDocs !== null) {
     console.log(`Active Auth Lockout Records       : ${activeLockoutDocs} (collection: auth_rate_limits)`);
   }
@@ -420,6 +438,19 @@ async function runLocalFirestoreConfigCheck(options: {
       );
     } else {
       console.log('Firestore admins/primary_credentials : NOT FOUND');
+    }
+    if (makerUserEnvRaw || makerPassEnvRaw) {
+      const envPassMatches = makerPassEnvRaw
+        ? makerPassEnvRaw.startsWith('scrypt$')
+          ? verifyPassword(candidatePass, makerPassEnvRaw)
+          : timingSafeStringEqual(candidatePass, makerPassEnvRaw)
+        : false;
+      console.log(
+        `Local ADMIN_USERNAME env var (ignored if Firestore exists) : ${makerUserEnvRaw || '(not set)'}`
+      );
+      console.log(
+        `Local ADMIN_PASSWORD env var match (ignored if Firestore)  : ${makerPassEnvRaw ? (envPassMatches ? 'MATCH' : 'DOES NOT MATCH') : 'not set'}`
+      );
     }
     console.log('\nRead-only Maker check complete. Zero database records or credentials were modified.\n');
   }

@@ -71,10 +71,19 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
     restore: 'Restore Archived Certificate',
   };
 
+  const cleanPassword = (raw: string) =>
+    raw
+      .replace(/^\uFEFF/, '')
+      .replace(/[\u200B-\u200D\u2060\r\n]/g, '')
+      .normalize('NFC');
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
+
+    const normalizedProtectedPassword = cleanPassword(protectedPassword);
+    const normalizedMainAdminPassword = cleanPassword(mainAdminPassword);
 
     try {
       if (mode === 'edit') {
@@ -112,25 +121,25 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
           remarks,
         };
         await api.editCertificateProtected(certificate.id, {
-          protectedPassword,
+          protectedPassword: normalizedProtectedPassword,
           reason,
           updates,
         });
       } else if (mode === 'cancel') {
         await api.cancelCertificateProtected(certificate.id, {
-          protectedPassword,
+          protectedPassword: normalizedProtectedPassword,
           reason,
         });
       } else if (mode === 'soft_delete') {
         await api.deleteCertificateProtected(certificate.id, {
-          deletePassword: protectedPassword,
+          deletePassword: normalizedProtectedPassword,
           reason,
           permanent: false,
         });
       } else if (mode === 'permanent_delete') {
         await api.deleteCertificateProtected(certificate.id, {
-          deletePassword: protectedPassword,
-          mainAdminPassword,
+          deletePassword: normalizedProtectedPassword,
+          mainAdminPassword: normalizedMainAdminPassword,
           confirmCertificateNumber,
           reason,
           permanent: true,
@@ -138,7 +147,7 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
         });
       } else if (mode === 'restore') {
         await api.restoreCertificateProtected(certificate.id, {
-          protectedPassword,
+          protectedPassword: normalizedProtectedPassword,
           reason,
         });
       }
@@ -437,6 +446,10 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
                 <input
                   type="password"
                   required
+                  autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={mainAdminPassword}
                   onChange={(e) => setMainAdminPassword(e.target.value)}
                   placeholder="Re-enter Main Core Admin password"
@@ -456,6 +469,10 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
             <input
               type="password"
               required
+              autoComplete="current-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={protectedPassword}
               onChange={(e) => setProtectedPassword(e.target.value)}
               placeholder="Enter separate protected authorization password"

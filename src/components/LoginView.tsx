@@ -48,13 +48,30 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(initialNotice ?? null);
 
+  const cleanUsername = (raw: string) =>
+    raw
+      .replace(/^\uFEFF/, '')
+      .replace(/[\u200B-\u200D\u2060]/g, '')
+      .normalize('NFC')
+      .trim();
+
+  const cleanPassword = (raw: string) =>
+    raw
+      .replace(/^\uFEFF/, '')
+      .replace(/[\u200B-\u200D\u2060\r\n]/g, '')
+      .normalize('NFC');
+
   const handleMakerLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
     setSubmitting(true);
     try {
-      const session = await api.loginMaker(username.trim(), password, rememberMe);
+      const session = await api.loginMaker(
+        cleanUsername(username),
+        cleanPassword(password),
+        rememberMe
+      );
       onAuthenticated(session);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to sign in. Please try again.');
@@ -69,7 +86,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setNotice(null);
     setSubmitting(true);
     try {
-      const session = await api.unlockMainAdmin(adminPassword);
+      const session = await api.unlockMainAdmin(cleanPassword(adminPassword));
       onAuthenticated(session);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Main Core Admin unlock failed.');
@@ -85,10 +102,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setSubmitting(true);
     try {
       const result = await api.bootstrapSecurity({
-        makerUsername: setupUsername,
-        makerPassword: setupMakerPassword,
-        mainAdminPassword: setupMainAdminPassword,
-        protectedPassword: setupProtectedPassword,
+        makerUsername: cleanUsername(setupUsername),
+        makerPassword: cleanPassword(setupMakerPassword),
+        mainAdminPassword: cleanPassword(setupMainAdminPassword),
+        protectedPassword: cleanPassword(setupProtectedPassword),
       });
       setUsername(result.makerUsername);
       setNotice('Security credentials initialized with salted scrypt hashes. Sign in below.');
