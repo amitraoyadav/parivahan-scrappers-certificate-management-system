@@ -39,7 +39,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [adminPassword, setAdminPassword] = useState('');
 
   // First-Run Security Setup state
-  const [setupUsername, setSetupUsername] = useState('user-pscrappers');
+  const [setupUsername, setSetupUsername] = useState('pscrappers');
   const [setupMakerPassword, setSetupMakerPassword] = useState('');
   const [setupMainAdminPassword, setSetupMainAdminPassword] = useState('');
   const [setupProtectedPassword, setSetupProtectedPassword] = useState('');
@@ -54,7 +54,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setNotice(null);
     setSubmitting(true);
     try {
-      const session = await api.loginMaker(username, password, rememberMe);
+      const session = await api.loginMaker(username.trim(), password, rememberMe);
       onAuthenticated(session);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to sign in. Please try again.');
@@ -370,6 +370,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         type="text"
                         required
                         autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         placeholder="Enter Maker username"
@@ -385,6 +388,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         type="password"
                         required
                         autoComplete="current-password"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Enter Maker password"
@@ -438,6 +444,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         type="password"
                         required
                         autoComplete="current-password"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         value={adminPassword}
                         onChange={(e) => setAdminPassword(e.target.value)}
                         placeholder="Enter Main Core Admin password"

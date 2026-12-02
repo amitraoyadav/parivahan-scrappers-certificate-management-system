@@ -49,13 +49,14 @@ import {
   verifyBackupInStaging,
 } from './integrity.js';
 import {
-  checkRateLimit,
-  clearAllAuthFailures,
-  clearAuthFailures,
-  recordAuthFailure,
+  checkRateLimitShared,
+  clearAllAuthFailuresShared,
+  clearAuthFailuresShared,
+  recordAuthFailureShared,
 } from './rateLimit.js';
 import {
   getStore,
+  type AuthRateLimitScope,
   type RegistryStore,
   type StoredCredentials,
   type StoredSession,
@@ -80,11 +81,20 @@ interface AuthedRequest extends Request {
 }
 
 function getClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim();
+  const candidates: Array<string | string[] | undefined> = [
+    req.headers['x-vercel-forwarded-for'],
+    req.headers['x-forwarded-for'],
+    req.headers['x-real-ip'],
+  ];
+  for (const raw of candidates) {
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof first === 'string' && first.trim()) {
+      const ip = first.split(',')[0].trim();
+      if (ip) return ip.replace(/^::ffff:/i, '');
+    }
   }
-  return req.socket.remoteAddress || 'unknown';
+  const sock = req.socket.remoteAddress || 'unknown';
+  return sock.replace(/^::ffff:/i, '');
 }
 
 const DEFAULT_MAKER_USERNAME = 'user-pscrappers';
@@ -1113,10 +1123,11 @@ export function createApiApp(): express.Express {
     const rememberMe = body.rememberMe === true;
 
     const rateKey = `maker:${ip}:${username.toLowerCase()}`;
-    const limit = checkRateLimit(rateKey);
+    const limit = await checkRateLimitShared(store, rateKey);
     if (!limit.allowed) {
       res.status(429).json({
         error: `Too many failed login attempts. Please wait ${formatCooldownText(limit.retryAfterSeconds)} before trying again.`,
+        code: 'RATE_LIMITED',
         retryAfterSeconds: limit.retryAfterSeconds,
       });
       return;
@@ -1193,7 +1204,7 @@ export function createApiApp(): express.Express {
           ? `providedLen=${username.length},expectedLen=${expectedUsername.length}`
           : 'scrypt_digest_mismatch',
       });
-      const failState = recordAuthFailure(rateKey);
+      const failState = await recordAuthFailureShared(store, rateKey, 'maker');
       try {
         await store.addAuditLog({
           id: generateRecordId('aud'),
@@ -1213,8 +1224,10 @@ export function createApiApp(): express.Express {
       }
       res.status(401).json({
         error: failState.locked
-          ? 'Account login temporarily locked due to multiple failed attempts.'
+          ? `Account login temporarily locked for ${formatCooldownText(failState.retryAfterSeconds)} due to multiple failed attempts.`
           : `Invalid username or password. (${failState.remainingAttempts} attempt(s) remaining)`,
+        code: failState.locked ? 'ACCOUNT_TEMPORARILY_LOCKED' : 'INVALID_CREDENTIALS',
+        ...(failState.locked ? { retryAfterSeconds: failState.retryAfterSeconds } : {}),
       });
       return;
     }
@@ -1230,6 +1243,9 @@ export function createApiApp(): express.Express {
         ttlSeconds: rememberMe ? REMEMBER_ME_TTL_SECONDS : undefined,
         rememberMe,
       });
+      if (req.cookies?.[SCRAP_ROUTE_COOKIE_NAME]) {
+        clearScrapRouteCookie(res);
+      }
       token = issued.token;
       session = issued.session;
     } catch (err) {
@@ -1246,7 +1262,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    clearAuthFailures(rateKey);
+    await clearAuthFailuresShared(store, rateKey, limit.hasSharedRecord);
     try {
       await store.addAuditLog({
         id: generateRecordId('aud'),
@@ -1275,10 +1291,11 @@ export function createApiApp(): express.Express {
     const store = getStore();
     const ip = getClientIp(req);
     const rateKey = `main_admin:${ip}`;
-    const limit = checkRateLimit(rateKey);
+    const limit = await checkRateLimitShared(store, rateKey);
     if (!limit.allowed) {
       res.status(429).json({
         error: `Main Core Admin unlock throttled. Try again in ${formatCooldownText(limit.retryAfterSeconds)}.`,
+        code: 'RATE_LIMITED',
         retryAfterSeconds: limit.retryAfterSeconds,
       });
       return;
@@ -1346,7 +1363,7 @@ export function createApiApp(): express.Express {
         ip,
         detail: 'main_admin_scrypt_digest_mismatch',
       });
-      const failState = recordAuthFailure(rateKey);
+      const failState = await recordAuthFailureShared(store, rateKey, 'main_admin');
       try {
         await store.addAuditLog({
           id: generateRecordId('aud'),
@@ -1365,6 +1382,8 @@ export function createApiApp(): express.Express {
         error: failState.locked
           ? `Main Core Admin unlock paused for ${formatCooldownText(failState.retryAfterSeconds)} due to repeated failed attempts.`
           : `Invalid Main Core Admin password. (${failState.remainingAttempts} attempt(s) remaining)`,
+        code: failState.locked ? 'ACCOUNT_TEMPORARILY_LOCKED' : 'INVALID_CREDENTIALS',
+        ...(failState.locked ? { retryAfterSeconds: failState.retryAfterSeconds } : {}),
       });
       return;
     }
@@ -1378,6 +1397,9 @@ export function createApiApp(): express.Express {
         role: 'main_admin',
         sessionVersion,
       });
+      if (req.cookies?.[SCRAP_ROUTE_COOKIE_NAME]) {
+        clearScrapRouteCookie(res);
+      }
       token = issued.token;
       session = issued.session;
     } catch (err) {
@@ -1394,7 +1416,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    clearAuthFailures(rateKey);
+    await clearAuthFailuresShared(store, rateKey, limit.hasSharedRecord);
     try {
       await store.addAuditLog({
         id: generateRecordId('aud'),
@@ -1455,7 +1477,7 @@ export function createApiApp(): express.Express {
     const ip = getClientIp(req);
     const rateKey = `scrap_route_pin:${ip}:${session.username.toLowerCase()}`;
 
-    const limit = checkRateLimit(rateKey);
+    const limit = await checkRateLimitShared(store, rateKey);
     if (!limit.allowed) {
       res.status(429).json({
         error: `Too many failed Scrap Route PIN attempts. Please wait ${formatCooldownText(limit.retryAfterSeconds)} before trying again.`,
@@ -1513,7 +1535,7 @@ export function createApiApp(): express.Express {
         : timingSafeStringEqual(pin, pinConfig.value);
 
     if (!matches) {
-      const failState = recordAuthFailure(rateKey);
+      const failState = await recordAuthFailureShared(store, rateKey, 'scrap_route_pin');
       logSystemDiagnostic({
         code: 'SCRAP_ROUTE_PIN_FAILURE',
         route: req.originalUrl,
@@ -1538,12 +1560,13 @@ export function createApiApp(): express.Express {
         error: failState.locked
           ? `Scrap Route PIN verification paused for ${formatCooldownText(failState.retryAfterSeconds)} due to multiple failed attempts.`
           : `Invalid Scrap Route PIN. (${failState.remainingAttempts} attempt(s) remaining)`,
-        code: 'SCRAP_ROUTE_PIN_INVALID',
+        code: failState.locked ? 'SCRAP_ROUTE_PIN_RATE_LIMITED' : 'SCRAP_ROUTE_PIN_INVALID',
+        ...(failState.locked ? { retryAfterSeconds: failState.retryAfterSeconds } : {}),
       });
       return;
     }
 
-    clearAuthFailures(rateKey);
+    await clearAuthFailuresShared(store, rateKey, limit.hasSharedRecord);
 
     // Keep Scrap Route authorization active for the full remaining lifetime of the authenticated session
     const sessionBoundExpiresAt =
@@ -3710,7 +3733,44 @@ export function createApiApp(): express.Express {
           sha256Checksum: snapshot.sha256Checksum,
         },
       });
-      res.json({ success: true, backup: snapshot });
+      let integritySummary: {
+        healthy: boolean;
+        totalCertificates: number;
+        integrityMismatches: number;
+        duplicateWarnings: number;
+        missingDrivePdfs: number;
+        auditedAt: string;
+      } | null = null;
+      try {
+        const audit = await runReadOnlyIntegrityAudit(store);
+        integritySummary = {
+          healthy: audit.healthy,
+          totalCertificates: audit.counts.totalCertificates,
+          integrityMismatches: audit.counts.integrityMismatches,
+          duplicateWarnings: audit.counts.duplicateWarnings,
+          missingDrivePdfs: audit.counts.missingDrivePdfs,
+          auditedAt: audit.auditedAt,
+        };
+        await store.addAuditLog({
+          id: generateRecordId('aud'),
+          timestamp: audit.auditedAt,
+          actor: 'cron-scheduler',
+          actorRole: 'system',
+          action: 'INTEGRITY_AUDIT_RUN',
+          metadata: {
+            readOnly: true,
+            trigger: 'SCHEDULED',
+            healthy: audit.healthy,
+            totalCertificates: audit.counts.totalCertificates,
+            integrityMismatches: audit.counts.integrityMismatches,
+            duplicateWarnings: audit.counts.duplicateWarnings,
+            missingDrivePdfs: audit.counts.missingDrivePdfs,
+          },
+        });
+      } catch {
+        // Non-fatal: verified backup snapshot is already safely stored
+      }
+      res.json({ success: true, backup: snapshot, integrityAudit: integritySummary });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Scheduled backup failed';
       try {
@@ -3870,7 +3930,7 @@ export function createApiApp(): express.Express {
     };
 
     await store.saveCredentials(updatedCreds);
-    clearAllAuthFailures();
+    await clearAllAuthFailuresShared(store);
 
     // Issue fresh server-side session on new sessionVersion so current admin stays signed in while all prior sessions terminate
     const { token, session } = await issueServerSession(store, res, {
@@ -3962,7 +4022,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    clearAllAuthFailures();
+    await clearAllAuthFailuresShared(store);
 
     const { token, session } = await issueServerSession(store, res, {
       username: 'Main Core Admin',
@@ -3987,6 +4047,45 @@ export function createApiApp(): express.Express {
       token,
       makerUsername: reloaded.makerUsername,
       message: 'Maker password updated in Firestore with a new salted scrypt hash. Previous sessions have been invalidated.',
+    });
+  });
+
+  // Main Core Admin Only: Safely clear erroneous/expired login & PIN rate-limit lockouts globally
+  // without changing any passwords, usernames, active sessions, or certificate records.
+  router.post('/admin/clear-lockouts', requireMainAdmin, async (req: AuthedRequest, res) => {
+    const store = getStore();
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawScope = typeof body.scope === 'string' ? body.scope.trim() : 'all';
+    const validScopes = new Set(['all', 'maker', 'scrap_route_pin', 'main_admin']);
+    if (!validScopes.has(rawScope)) {
+      res.status(400).json({ error: 'Invalid lockout scope. Expected all, maker, scrap_route_pin, or main_admin.' });
+      return;
+    }
+
+    const scopeArg: AuthRateLimitScope | undefined =
+      rawScope === 'all' ? undefined : (rawScope as AuthRateLimitScope);
+    const clearedCount = await clearAllAuthFailuresShared(store, scopeArg);
+
+    try {
+      await store.addAuditLog({
+        id: generateRecordId('aud'),
+        timestamp: new Date().toISOString(),
+        actor: req.session!.username,
+        actorRole: req.session!.role,
+        action: 'AUTH_LOCKOUTS_CLEARED',
+        ipAddress: getClientIp(req),
+        reason: `Cleared ${rawScope} login/PIN lockout records without modifying any passwords or certificates`,
+        metadata: { scope: rawScope, clearedCount },
+      });
+    } catch {
+      // non-fatal
+    }
+
+    res.json({
+      success: true,
+      scope: rawScope,
+      clearedCount,
+      message: `Cleared ${rawScope === 'all' ? 'all' : rawScope} temporary login/PIN lockouts globally without modifying any passwords or certificates.`,
     });
   });
 
@@ -4103,6 +4202,42 @@ export function createApiApp(): express.Express {
           ? 'vercel_preview'
           : 'local_or_custom';
 
+    const makerEnvSet = Boolean(
+      normalizeEnvCredentialValue(process.env.ADMIN_USERNAME) ||
+        normalizeEnvCredentialValue(process.env.ADMIN_PASSWORD)
+    );
+    let makerCredentialHealth: NonNullable<AdminConfigHealth['makerCredentialHealth']> = {
+      username: rawCreds?.makerUsername ?? null,
+      hashFormat: 'missing',
+      staleEnvVarsIgnored: Boolean(rawCreds && makerEnvSet),
+    };
+    if (rawCreds?.makerPasswordHash) {
+      const check = validateScryptHashFormat(rawCreds.makerPasswordHash);
+      makerCredentialHealth = check.valid
+        ? {
+            username: rawCreds.makerUsername || null,
+            hashFormat: 'valid',
+            staleEnvVarsIgnored: makerEnvSet,
+          }
+        : {
+            username: rawCreds.makerUsername || null,
+            hashFormat: 'invalid',
+            staleEnvVarsIgnored: makerEnvSet,
+            reason: check.reason,
+          };
+    } else if (!rawCreds && normalizeEnvCredentialValue(process.env.ADMIN_PASSWORD)) {
+      const envMaker = normalizeEnvCredentialValue(process.env.ADMIN_PASSWORD);
+      const envUser = normalizeEnvCredentialValue(process.env.ADMIN_USERNAME) || DEFAULT_MAKER_USERNAME;
+      if (envMaker.startsWith('scrypt$')) {
+        const check = validateScryptHashFormat(envMaker);
+        makerCredentialHealth = check.valid
+          ? { username: envUser, hashFormat: 'valid', staleEnvVarsIgnored: false }
+          : { username: envUser, hashFormat: 'invalid', staleEnvVarsIgnored: false, reason: check.reason };
+      } else {
+        makerCredentialHealth = { username: envUser, hashFormat: 'valid', staleEnvVarsIgnored: false };
+      }
+    }
+
     const payload: AdminConfigHealth = {
       checkedAt: new Date().toISOString(),
       deploymentContext,
@@ -4114,9 +4249,11 @@ export function createApiApp(): express.Express {
         staleEnvVarsIgnored: Boolean(rawCreds && (mainAdminEnvVarSet || protectedEnvVarSet)),
       },
       mainAdminHashFormat,
+      makerCredentialHealth,
       protectedActionHashFormat,
       scrapRoutePin,
       sessionSigningSecret: sessionSecret,
+      cronBackupSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
       firebaseConnection: {
         status: store.mode === 'firestore' && probe.ok ? 'connected' : 'failed',
         storageMode: store.mode,

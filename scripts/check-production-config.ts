@@ -18,11 +18,15 @@ import { FirestoreRestStore, normalizePrivateKey } from '../src/server/store.js'
  * - Inspects Session signing secret status (configured / missing)
  * - Inspects Firebase / Firestore connectivity (connected / failed)
  * - Optional `--test-admin-password` performs a read-only hidden comparison against Firestore & env
+ * - Optional `--test-maker-login` checks exact stored Maker username & verifies a hidden password against Firestore
+ * - Optional `--clear-lockouts` safely clears ONLY `auth_rate_limits` cooldown docs (never touches credentials or certificates)
  * - Optional `--url https://your-site.vercel.app [--verify-live]` tests the actual deployed
  *   Vercel production endpoints end-to-end without modifying any certificates or credentials.
  *
  * Usage:
  *   npm run check:prod-config
+ *   npm run check:prod-config -- --test-maker-login
+ *   npm run check:prod-config -- --clear-lockouts
  *   npm run check:prod-config -- --test-admin-password
  *   npm run check:prod-config -- --url https://your-live-site.vercel.app
  *   npm run check:prod-config -- --url https://your-live-site.vercel.app --verify-live
@@ -142,7 +146,7 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
 
   const adminPassword = await promptHidden('Enter Main Core Admin password (hidden): ');
   const scrapRoutePin = await promptHidden('Enter Scrap Route PIN (hidden): ');
-  const makerUsername = (await promptLine('Enter Parivahan Maker username [user-pscrappers]: ')) || 'user-pscrappers';
+  const makerUsername = (await promptLine('Enter Parivahan Maker username [pscrappers]: ')) || 'pscrappers';
   const makerPassword = await promptHidden('Enter Parivahan Maker password (hidden): ');
 
   const call = async (
@@ -234,6 +238,27 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
         throw new Error(`5. Scrap Route issuance authorization check FAILED (HTTP ${srNext.status})`);
       }
       console.log('[PASSED] 5. Scrap Route certificate issuance authorized (SR/YY/R... candidate verified without writing)');
+
+      // 6b. Multi-device independent Maker session verification (Device B login + Device A logout leaves Device B active)
+      const deviceBLogin = await call('/api/auth/login', {
+        method: 'POST',
+        body: { username: makerUsername, password: makerPassword },
+      });
+      if (deviceBLogin.status !== 200 || typeof deviceBLogin.json.token !== 'string') {
+        throw new Error(`6b. Second-device Maker login FAILED (HTTP ${deviceBLogin.status})`);
+      }
+      const deviceBToken = deviceBLogin.json.token;
+      try {
+        await call('/api/auth/logout', { method: 'POST', token: makerToken });
+        const deviceBStatus = await call('/api/auth/status', { token: deviceBToken });
+        const sessionObj = deviceBStatus.json.session as Record<string, unknown> | null;
+        if (deviceBStatus.status !== 200 || sessionObj?.role !== 'maker') {
+          throw new Error('6b. Logging out Device A unexpectedly invalidated Device B session');
+        }
+        console.log('[PASSED] 6b. Multi-device independent Maker sessions verified (Device B stayed active after Device A logout)');
+      } finally {
+        await call('/api/auth/logout', { method: 'POST', token: deviceBToken }).catch(() => undefined);
+      }
     } finally {
       await call('/api/auth/logout', { method: 'POST', token: makerToken }).catch(() => undefined);
     }
@@ -253,7 +278,11 @@ async function runLiveUrlChecks(origin: string, verifyLive: boolean): Promise<vo
   }
 }
 
-async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise<void> {
+async function runLocalFirestoreConfigCheck(options: {
+  testAdminPassword: boolean;
+  testMakerLogin: boolean;
+  clearLockouts: boolean;
+}): Promise<void> {
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
   const databaseId = process.env.FIREBASE_DATABASE_ID?.trim() || '(default)';
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
@@ -265,14 +294,18 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
   const protectedEnvRaw = normalizeEnvSecret(
     process.env.ADMIN_PROTECTED_PASSWORD || process.env.ADMIN_DELETE_PASSWORD
   );
+  const makerUserEnvRaw = (process.env.ADMIN_USERNAME || '').trim();
+  const makerPassEnvRaw = normalizeEnvSecret(process.env.ADMIN_PASSWORD);
 
   let firebaseStatus: 'connected' | 'failed' = 'failed';
   let firebaseDetail = 'Missing FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, or FIREBASE_PRIVATE_KEY';
   let certCount: number | null = null;
+  let activeLockoutDocs: number | null = null;
   let creds: Awaited<ReturnType<FirestoreRestStore['getCredentials']>> = null;
+  let store: FirestoreRestStore | null = null;
 
   if (projectId && clientEmail && rawPrivateKey) {
-    const store = new FirestoreRestStore({
+    store = new FirestoreRestStore({
       projectId,
       databaseId,
       clientEmail,
@@ -284,11 +317,15 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
       firebaseDetail = `${projectId}/${databaseId} (${ping.latencyMs}ms)`;
       creds = await store.getCredentials();
       certCount = await store.countCollection('certificates');
+      activeLockoutDocs = await store.countCollection('auth_rate_limits');
     } else {
       firebaseDetail = ping.message;
     }
   }
 
+  const makerHashCheck = creds?.makerPasswordHash
+    ? validateScryptHashFormat(creds.makerPasswordHash)
+    : null;
   const mainHashCheck = creds?.mainAdminPasswordHash
     ? validateScryptHashFormat(creds.mainAdminPasswordHash)
     : null;
@@ -297,8 +334,22 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
       ? validateScryptHashFormat(creds.protectedPasswordHash || creds.deletePasswordHash)
       : null;
 
-  console.log('\nParivahan Scrappers — Owner-Only Configuration Health Check (Read-Only)');
+  console.log('\nParivahan Scrappers — Owner-Only Configuration Health Check');
   console.log('=======================================================================');
+  console.log(
+    `Maker Username (Firestore)        : ${
+      creds?.makerUsername ? creds.makerUsername : 'not found in Firestore'
+    }`
+  );
+  console.log(
+    `Maker Password Hash Format        : ${
+      !makerHashCheck
+        ? 'missing'
+        : makerHashCheck.valid
+          ? 'valid (salted scrypt)'
+          : `invalid (${makerHashCheck.reason})`
+    }`
+  );
   console.log(
     `Main Core Admin Credential Source : ${
       creds?.mainAdminPasswordHash
@@ -328,8 +379,8 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
   );
   console.log(
     `Stale Env Var Override Warning    : ${
-      creds && (mainAdminEnvRaw || protectedEnvRaw)
-        ? 'YES — MAIN_ADMIN_PASSWORD / ADMIN_PROTECTED_PASSWORD env var is IGNORED because Firestore admins/primary_credentials already exists'
+      creds && (mainAdminEnvRaw || protectedEnvRaw || makerUserEnvRaw || makerPassEnvRaw)
+        ? 'YES — Vercel auth env vars (ADMIN_USERNAME / ADMIN_PASSWORD / MAIN_ADMIN_PASSWORD) are IGNORED because Firestore admins/primary_credentials is authoritative'
         : 'none'
     }`
   );
@@ -344,12 +395,36 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
     }`
   );
   console.log(`Firebase Connection               : ${firebaseStatus} (${firebaseDetail})`);
+  if (activeLockoutDocs !== null) {
+    console.log(`Active Auth Lockout Records       : ${activeLockoutDocs} (collection: auth_rate_limits)`);
+  }
   if (certCount !== null) {
     console.log(`Existing Certificates (Read-Only) : ${certCount} (untouched)`);
   }
   console.log('=======================================================================\n');
 
-  if (testAdminPassword) {
+  if (options.testMakerLogin) {
+    const candidateUser = (await promptLine('Enter Maker username to check [pscrappers]: ')) || 'pscrappers';
+    const candidatePass = await promptHidden('Enter Maker password for read-only match check (hidden): ');
+    if (creds) {
+      const userMatches =
+        creds.makerUsername.trim().toLowerCase() === candidateUser.trim().toLowerCase();
+      const passMatches = creds.makerPasswordHash
+        ? verifyPassword(candidatePass, creds.makerPasswordHash)
+        : false;
+      console.log(
+        `Firestore Maker Username match (${creds.makerUsername}) : ${userMatches ? 'MATCH' : 'DOES NOT MATCH'}`
+      );
+      console.log(
+        `Firestore Maker Password Hash match                     : ${passMatches ? 'MATCH' : 'DOES NOT MATCH'}`
+      );
+    } else {
+      console.log('Firestore admins/primary_credentials : NOT FOUND');
+    }
+    console.log('\nRead-only Maker check complete. Zero database records or credentials were modified.\n');
+  }
+
+  if (options.testAdminPassword) {
     const candidate = await promptHidden('Enter intended Main Core Admin password for read-only match check (hidden): ');
     if (creds?.mainAdminPasswordHash) {
       const matchesFirestore = verifyPassword(candidate, creds.mainAdminPasswordHash);
@@ -369,19 +444,36 @@ async function runLocalFirestoreConfigCheck(testAdminPassword: boolean): Promise
     }
     console.log('\nRead-only check complete. Zero database records or credentials were modified.\n');
   }
+
+  if (options.clearLockouts) {
+    if (!store || firebaseStatus !== 'connected') {
+      throw new Error('Cannot clear lockouts: Firestore is not connected in this environment.');
+    }
+    const beforeCerts = certCount ?? (await store.countCollection('certificates'));
+    const cleared = await store.clearAuthRateLimits();
+    const afterCerts = await store.countCollection('certificates');
+    if (beforeCerts !== afterCerts) {
+      throw new Error(`Unexpected certificate count change (${beforeCerts} -> ${afterCerts})`);
+    }
+    console.log(
+      `[OK] Safely cleared ${cleared} temporary lockout record(s) from auth_rate_limits. Passwords and all ${afterCerts} certificates remain untouched.\n`
+    );
+  }
 }
 
 async function main(): Promise<void> {
   const liveUrl = getArgValue('--url');
   const verifyLive = process.argv.includes('--verify-live');
   const testAdminPassword = process.argv.includes('--test-admin-password');
+  const testMakerLogin = process.argv.includes('--test-maker-login');
+  const clearLockouts = process.argv.includes('--clear-lockouts');
 
   if (liveUrl) {
     await runLiveUrlChecks(liveUrl, verifyLive);
     return;
   }
 
-  await runLocalFirestoreConfigCheck(testAdminPassword);
+  await runLocalFirestoreConfigCheck({ testAdminPassword, testMakerLogin, clearLockouts });
 }
 
 main().catch((err) => {

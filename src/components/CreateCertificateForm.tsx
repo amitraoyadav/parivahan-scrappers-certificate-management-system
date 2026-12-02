@@ -842,6 +842,9 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 required
                 autoFocus
                 autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
                 placeholder="Enter private Scrap Route PIN"

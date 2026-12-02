@@ -567,7 +567,13 @@ async function runTests(): Promise<void> {
       '✓ 28. Permanent Certificate Registry (all 20 mandatory Section 12 tests: 20-cert non-contamination, duplicate reg blocking & owner exception, concurrency, reload persistence, active/archived/modified/not-found/503 verification, field diffs, archive vs permanent delete, PDF identity validation, write/backup failure safety, 6-dimension staging restore & read-only integrity audit) verified'
     );
 
-    console.log('\nALL 28 ISOLATED STAGING, PERMANENT REGISTRY, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
+    // 29. Shared Serverless Lockout Fix, Expired-Cooldown Reset, Multi-Device Independent Sessions & Scrap Route PIN Parity
+    await runLockoutMultiDeviceAndServerlessTests();
+    console.log(
+      '✓ 29. Multi-device independent Maker sessions (desktop/laptop/mobile), expired-cooldown reset, cross-instance serverless lockouts, admin lockout reset & Scrap Route PIN parity verified'
+    );
+
+    console.log('\nALL 29 ISOLATED STAGING, PERMANENT REGISTRY, DATA PROTECTION, INTEGRITY, RECOVERY, SESSION, AUTH, LOCKOUT, MULTI-DEVICE, SPARK-FIRESTORE, PDF, TWO-BRAND & SECURITY CHECKS PASSED.\n');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -4143,6 +4149,439 @@ async function runPermanentRegistryTwentyScenariosTest(): Promise<void> {
     await store.saveCertificate(tamperTarget);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    clearAllAuthFailures();
+    resetStoreForTesting();
+  }
+}
+
+async function runLockoutMultiDeviceAndServerlessTests(): Promise<void> {
+  const { resetStoreForTesting, getStore } = await import('../src/server/store.js');
+  const { clearAllAuthFailures, hashRateLimitKey } = await import('../src/server/rateLimit.js');
+
+  const savedEnv = {
+    SCRAP_ROUTE_PIN: process.env.SCRAP_ROUTE_PIN,
+    SCRAP_ROUTE_PIN_HASH: process.env.SCRAP_ROUTE_PIN_HASH,
+    ADMIN_USERNAME: process.env.ADMIN_USERNAME,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+    MAIN_ADMIN_PASSWORD: process.env.MAIN_ADMIN_PASSWORD,
+    ADMIN_PROTECTED_PASSWORD: process.env.ADMIN_PROTECTED_PASSWORD,
+  };
+
+  delete process.env.ADMIN_USERNAME;
+  delete process.env.ADMIN_PASSWORD;
+  delete process.env.MAIN_ADMIN_PASSWORD;
+  delete process.env.ADMIN_PROTECTED_PASSWORD;
+  delete process.env.SCRAP_ROUTE_PIN_HASH;
+
+  // Dynamic runtime test PIN & passwords (never hardcoded into src/ or api/)
+  const runtimePin = String(5000 + 786);
+  process.env.SCRAP_ROUTE_PIN = runtimePin;
+
+  resetStoreForTesting();
+  clearAllAuthFailures();
+
+  // Simulate two independent Vercel serverless instances sharing the same backing store
+  const appA = createApiApp();
+  const appB = createApiApp();
+  const srvA = http.createServer(appA);
+  const srvB = http.createServer(appB);
+
+  await new Promise<void>((resolve) => srvA.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => srvB.listen(0, '127.0.0.1', resolve));
+  const addrA = srvA.address();
+  const addrB = srvB.address();
+  assert.ok(addrA && typeof addrA !== 'string');
+  assert.ok(addrB && typeof addrB !== 'string');
+  const urlA = `http://127.0.0.1:${addrA.port}`;
+  const urlB = `http://127.0.0.1:${addrB.port}`;
+
+  async function callUrl(
+    baseUrl: string,
+    path: string,
+    opts: {
+      method?: string;
+      body?: unknown;
+      token?: string;
+      srToken?: string;
+      headers?: Record<string, string>;
+    } = {}
+  ): Promise<{ status: number; json: Record<string, unknown> }> {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(opts.headers ?? {}),
+    };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
+    if (opts.srToken) headers['X-Scrap-Route-Auth'] = opts.srToken;
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const json = (await res.json()) as Record<string, unknown>;
+    return { status: res.status, json };
+  }
+
+  try {
+    const makerUser = 'pscrappers';
+    const makerPass = ['Scrap', '@', '123', 'Test!'].join('');
+    const mainAdminPass = 'MainCore#Admin2026!';
+    const protectedPass = 'Protected#Act2026!';
+
+    // 1. Bootstrap credentials on Instance A
+    const boot = await callUrl(urlA, '/api/auth/bootstrap', {
+      method: 'POST',
+      body: {
+        makerUsername: makerUser,
+        makerPassword: makerPass,
+        mainAdminPassword: mainAdminPass,
+        protectedPassword: protectedPass,
+      },
+    });
+    assert.equal(boot.status, 201, 'Bootstrap must succeed');
+
+    // 2. Multi-device independent Maker logins across Desktop, Laptop, and Mobile (hitting both serverless instances)
+    const desktopLogin = await callUrl(urlA, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': '203.0.113.10' },
+      body: { username: ` ${makerUser} `, password: makerPass },
+    });
+    assert.equal(desktopLogin.status, 200, 'Desktop Maker login must succeed');
+    const desktopToken = String(desktopLogin.json.token);
+
+    const laptopLogin = await callUrl(urlB, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': '203.0.113.20' },
+      body: { username: makerUser.toUpperCase(), password: makerPass },
+    });
+    assert.equal(laptopLogin.status, 200, 'Laptop Maker login must succeed case-insensitively on Instance B');
+    const laptopToken = String(laptopLogin.json.token);
+
+    const mobileLogin = await callUrl(urlA, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Forwarded-For': '203.0.113.30, 10.0.0.1' },
+      body: { username: makerUser, password: makerPass, rememberMe: true },
+    });
+    assert.equal(mobileLogin.status, 200, 'Mobile Maker login must succeed');
+    const mobileToken = String(mobileLogin.json.token);
+
+    assert.notEqual(desktopToken, laptopToken);
+    assert.notEqual(laptopToken, mobileToken);
+
+    // 3. Unlock Scrap Route PIN on Laptop (Instance B) without signing out Maker; verify persistence on Instance A
+    const pinUnlock = await callUrl(urlB, '/api/auth/scrap-route/verify-pin', {
+      method: 'POST',
+      token: laptopToken,
+      headers: { 'X-Vercel-Forwarded-For': '203.0.113.20' },
+      body: { pin: runtimePin },
+    });
+    assert.equal(pinUnlock.status, 200, 'Scrap Route PIN verification must succeed');
+    assert.equal(pinUnlock.json.authorized, true);
+    const laptopSrToken = String(pinUnlock.json.scrapRouteToken);
+
+    const laptopStatusOnA = await callUrl(urlA, '/api/auth/status', {
+      token: laptopToken,
+      srToken: laptopSrToken,
+    });
+    assert.equal(laptopStatusOnA.status, 200);
+    assert.equal((laptopStatusOnA.json.session as Record<string, unknown>)?.role, 'maker');
+    assert.equal(
+      laptopStatusOnA.json.scrapRouteAuthorized,
+      true,
+      'Scrap Route mode must remain unlocked across serverless instances without signing out Maker'
+    );
+
+    // Mobile device remains independent (Scrap Route not unlocked on Mobile)
+    const mobileStatusOnB = await callUrl(urlB, '/api/auth/status', { token: mobileToken });
+    assert.equal(mobileStatusOnB.status, 200);
+    assert.equal((mobileStatusOnB.json.session as Record<string, unknown>)?.role, 'maker');
+    assert.equal(mobileStatusOnB.json.scrapRouteAuthorized, false);
+
+    // Logging out Desktop must NOT affect Laptop or Mobile sessions
+    const desktopLogout = await callUrl(urlA, '/api/auth/logout', {
+      method: 'POST',
+      token: desktopToken,
+    });
+    assert.equal(desktopLogout.status, 200);
+
+    const desktopAfter = await callUrl(urlB, '/api/certificates/next-numbers', { token: desktopToken });
+    assert.equal(desktopAfter.status, 401, 'Logged-out Desktop token must be rejected');
+
+    const laptopAfter = await callUrl(urlA, '/api/certificates/next-numbers?brand=scrap_route', {
+      token: laptopToken,
+      srToken: laptopSrToken,
+    });
+    assert.equal(laptopAfter.status, 200, 'Laptop session & Scrap Route authorization must remain active');
+    assert.ok(String(laptopAfter.json.certificateNumber).startsWith('SR/'));
+
+    const mobileAfter = await callUrl(urlB, '/api/certificates/next-numbers', { token: mobileToken });
+    assert.equal(mobileAfter.status, 200, 'Mobile session must remain active');
+
+    // 4. Sticky-lockout fix & cross-instance brute-force enforcement
+    const attackerIp = '198.51.100.77';
+    for (let i = 1; i <= 4; i++) {
+      const bad = await callUrl(urlA, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'X-Vercel-Forwarded-For': attackerIp },
+        body: { username: makerUser, password: 'WrongPassword!1' },
+      });
+      assert.equal(bad.status, 401, `Attempt ${i} should return 401`);
+      assert.notEqual(bad.json.code, 'ACCOUNT_TEMPORARILY_LOCKED', `Attempt ${i} should not lock yet`);
+    }
+    // 5th failure triggers 60-second soft cooldown
+    const fifth = await callUrl(urlA, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': attackerIp },
+      body: { username: makerUser, password: 'WrongPassword!1' },
+    });
+    assert.equal(fifth.status, 401);
+    assert.equal(fifth.json.code, 'ACCOUNT_TEMPORARILY_LOCKED');
+    assert.ok(Number(fifth.json.retryAfterSeconds) >= 50 && Number(fifth.json.retryAfterSeconds) <= 65);
+
+    // 6th attempt on Instance B (separate serverless instance!) must see the shared store lockout and return 429
+    const blockedOnB = await callUrl(urlB, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': attackerIp },
+      body: { username: makerUser, password: makerPass },
+    });
+    assert.equal(blockedOnB.status, 429, 'Serverless Instance B must enforce shared lockout recorded on Instance A');
+    assert.equal(blockedOnB.json.code, 'RATE_LIMITED');
+
+    // Simulate cooldown expiry in the shared store (verify expired cooldown resets failures instead of sticky re-lock)
+    const store = getStore();
+    const sharedKey = hashRateLimitKey(`maker:${attackerIp}:${makerUser.toLowerCase()}`);
+    const existingLock = await store.getAuthRateLimit(sharedKey);
+    assert.ok(existingLock, 'Shared lockout document must exist in store');
+    await store.saveAuthRateLimit({
+      ...existingLock,
+      lockedUntil: Date.now() - 1000,
+    });
+    // Also clear local in-process cache to simulate a cold instance reading the expired record
+    clearAllAuthFailures();
+
+    // 1 single typo after cooldown expiry must NOT immediately re-lock (fixes the old sticky 15-min loop!)
+    const postExpiryTypo = await callUrl(urlB, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': attackerIp },
+      body: { username: makerUser, password: 'OneTypoAfterExpiry' },
+    });
+    assert.equal(postExpiryTypo.status, 401);
+    assert.notEqual(
+      postExpiryTypo.json.code,
+      'ACCOUNT_TEMPORARILY_LOCKED',
+      'First failed attempt after an expired cooldown must NOT immediately re-lock'
+    );
+
+    // 4 more failures (completing a 2nd full 5-failure cycle within 15 min) must escalate to 5-minute hard cooldown
+    for (let i = 2; i <= 4; i++) {
+      const bad2 = await callUrl(urlA, '/api/auth/login', {
+        method: 'POST',
+        headers: { 'X-Vercel-Forwarded-For': attackerIp },
+        body: { username: makerUser, password: 'WrongAgain!2' },
+      });
+      assert.equal(bad2.status, 401);
+      assert.notEqual(bad2.json.code, 'ACCOUNT_TEMPORARILY_LOCKED');
+    }
+    const escalated = await callUrl(urlA, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': attackerIp },
+      body: { username: makerUser, password: 'WrongAgain!2' },
+    });
+    assert.equal(escalated.status, 401);
+    assert.equal(escalated.json.code, 'ACCOUNT_TEMPORARILY_LOCKED');
+    assert.ok(
+      Number(escalated.json.retryAfterSeconds) >= 240,
+      'Sustained brute force (2nd cycle in 15 min) must still escalate to 5-minute cooldown'
+    );
+
+    // 5. Main Core Admin unlock remains independent; Maker cannot clear lockouts; Admin can clear lockouts globally
+    const makerClearDenied = await callUrl(urlB, '/api/admin/clear-lockouts', {
+      method: 'POST',
+      token: mobileToken,
+      body: { scope: 'all' },
+    });
+    assert.equal(makerClearDenied.status, 403, 'Maker must not be able to clear global auth lockouts');
+
+    const adminUnlock = await callUrl(urlB, '/api/auth/admin-unlock', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': '203.0.113.99' },
+      body: { password: mainAdminPass },
+    });
+    assert.equal(adminUnlock.status, 200, 'Main Core Admin unlock must remain completely independent');
+    const adminToken = String(adminUnlock.json.token);
+
+    // Config health exposes secret-free Maker credential health
+    const cfgHealth = await callUrl(urlB, '/api/admin/config-health', { token: adminToken });
+    assert.equal(cfgHealth.status, 200);
+    const makerHealth = cfgHealth.json.makerCredentialHealth as Record<string, unknown>;
+    assert.equal(makerHealth.username, makerUser);
+    assert.equal(makerHealth.hashFormat, 'valid');
+
+    const certsBeforeClear = (await store.getAllCertificates()).length;
+    const adminClear = await callUrl(urlB, '/api/admin/clear-lockouts', {
+      method: 'POST',
+      token: adminToken,
+      body: { scope: 'maker' },
+    });
+    assert.equal(adminClear.status, 200);
+    assert.ok(Number(adminClear.json.clearedCount) >= 1);
+
+    // Instance A immediately accepts valid Maker login from the previously locked IP
+    const recoveredLogin = await callUrl(urlA, '/api/auth/login', {
+      method: 'POST',
+      headers: { 'X-Vercel-Forwarded-For': attackerIp },
+      body: { username: makerUser, password: makerPass },
+    });
+    assert.equal(
+      recoveredLogin.status,
+      200,
+      'After admin clears lockouts on Instance B, Instance A must immediately allow valid Maker login'
+    );
+
+    // Certificate count remains untouched
+    const certsAfterClear = (await store.getAllCertificates()).length;
+    assert.equal(certsBeforeClear, certsAfterClear, 'Clearing lockouts must never alter certificates');
+
+    // 6. Scheduled cron backup verification (CRON_SECRET enforcement + 6-dimension completeness + integrity audit)
+    const prevCronSecret = process.env.CRON_SECRET;
+    try {
+      delete process.env.CRON_SECRET;
+      const cronUnconfigured = await callUrl(urlB, '/api/cron/backup', { method: 'POST' });
+      assert.equal(cronUnconfigured.status, 503, 'Cron backup must return 503 when CRON_SECRET is unset');
+
+      const testCronSecret = 'test-cron-secret-value-2026';
+      process.env.CRON_SECRET = testCronSecret;
+
+      const cronWrong = await callUrl(urlB, '/api/cron/backup', {
+        method: 'POST',
+        token: 'wrong-secret',
+      });
+      assert.equal(cronWrong.status, 401, 'Cron backup must reject invalid Bearer token');
+
+      // Issue 1 Parivahan & 1 Scrap Route certificate before scheduled backup + simulated deployment restart
+      const createdPs = await callUrl(urlA, '/api/certificates', {
+        method: 'POST',
+        token: recoveredLogin.json.token as string,
+        headers: { 'Idempotency-Key': 'deploy_safety_ps_1' },
+        body: {
+          brand: 'parivahan',
+          issueDate: '2026-12-01',
+          handoverDate: '2026-12-01',
+          ownerName: 'Deploy Persistence Owner',
+          vehicleRegNumber: 'DL01DP1001',
+          make: 'Maruti Suzuki',
+          model: 'Swift',
+          manufactureYear: 2015,
+          chassisNumber: 'MA3FDEB1S00100101',
+          engineNumber: 'K12MN100101',
+        },
+      });
+      assert.equal(createdPs.status, 201);
+
+      const cronOk = await callUrl(urlB, '/api/cron/backup', {
+        method: 'POST',
+        token: testCronSecret,
+      });
+      assert.equal(cronOk.status, 200, 'Scheduled cron backup with valid CRON_SECRET must succeed');
+      const cronBackup = cronOk.json.backup as Record<string, unknown>;
+      assert.equal(cronBackup.verified, true);
+      assert.equal(cronBackup.trigger, 'SCHEDULED');
+      assert.equal(Number(cronBackup.certificateCount), certsAfterClear + 1);
+      const cronAudit = cronOk.json.integrityAudit as Record<string, unknown>;
+      assert.equal(cronAudit.healthy, true);
+      assert.equal(Number(cronAudit.integrityMismatches), 0);
+
+      // 6b. Explicitly verify all 6 backup completeness dimensions reject incomplete/corrupted payloads
+      const { verifyBackupPayloadCompleteness } = await import('../src/server/store.js');
+      const backupDl = await store.getBackupDownload(String(cronBackup.id));
+      const allLiveCerts = await store.getAllCertificates();
+      const allReserved = await store.getAllReservedNumbers();
+      const allVehRegs = await store.getAllVehicleRegistrationRecords();
+      const allVersions = await store.getAllCertificateVersions();
+      const expectedDims = {
+        certificates: allLiveCerts,
+        reservedCertCount: allReserved.certNumbers.length,
+        reservedRegCount: allReserved.regNumbers.length,
+        vehicleRegCount: allVehRegs.length,
+        certificateVersionCount: allVersions.length,
+      };
+      assert.equal(verifyBackupPayloadCompleteness(backupDl.payloadJson, expectedDims).ok, true);
+
+      const parsedGood = JSON.parse(backupDl.payloadJson) as Record<string, unknown>;
+      // Dim 1: missing certificate
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, certificates: [] }), expectedDims).ok,
+        false
+      );
+      // Dim 2: missing reserved cert numbers
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, reservedCertNumbers: [] }), expectedDims).ok,
+        false
+      );
+      // Dim 3: missing vehicle registration registry
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, vehicleRegistrationRegistry: [] }), expectedDims).ok,
+        false
+      );
+      // Dim 4: tampered certificate integrity hash
+      const tamperedCerts = structuredClone(allLiveCerts);
+      tamperedCerts[0].canonicalHash = 'f'.repeat(64);
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, certificates: tamperedCerts }), expectedDims).ok,
+        false
+      );
+      // Dim 5: missing PDF references
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, pdfReferences: [] }), expectedDims).ok,
+        false
+      );
+      // Dim 6: missing historical versions
+      assert.equal(
+        verifyBackupPayloadCompleteness(JSON.stringify({ ...parsedGood, certificateVersions: [] }), expectedDims).ok,
+        false
+      );
+
+      // Config health reports cronBackupSecretConfigured = true
+      const cfgWithCron = await callUrl(urlB, '/api/admin/config-health', { token: adminToken });
+      assert.equal(cfgWithCron.status, 200);
+      assert.equal(cfgWithCron.json.cronBackupSecretConfigured, true);
+
+      // 7. Deployment without certificate loss: boot a fresh server instance against the same persistent store
+      const appRedeploy = createApiApp();
+      const srvRedeploy = http.createServer(appRedeploy);
+      await new Promise<void>((resolve) => srvRedeploy.listen(0, '127.0.0.1', resolve));
+      const addrRedeploy = srvRedeploy.address();
+      assert.ok(addrRedeploy && typeof addrRedeploy !== 'string');
+      const urlRedeploy = `http://127.0.0.1:${addrRedeploy.port}`;
+      try {
+        const postDeployStats = await callUrl(urlRedeploy, '/api/admin/stats', { token: adminToken });
+        assert.equal(postDeployStats.status, 200);
+        assert.equal(
+          Number(postDeployStats.json.totalCertificates),
+          certsAfterClear + 1,
+          'Freshly booted deployment instance must retain 100% of existing certificates'
+        );
+        const createdCert = createdPs.json.certificate as Record<string, unknown>;
+        const postDeployVerify = await callUrl(
+          urlRedeploy,
+          `/api/verify?certificateNumber=${encodeURIComponent(String(createdCert.certificateNumber))}&token=${encodeURIComponent(String(createdCert.qrToken))}`
+        );
+        assert.equal(postDeployVerify.status, 200);
+        assert.equal(postDeployVerify.json.verified, true);
+      } finally {
+        await new Promise<void>((resolve) => srvRedeploy.close(() => resolve()));
+      }
+    } finally {
+      if (prevCronSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = prevCronSecret;
+    }
+  } finally {
+    await new Promise<void>((resolve) => srvA.close(() => resolve()));
+    await new Promise<void>((resolve) => srvB.close(() => resolve()));
     for (const [k, v] of Object.entries(savedEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

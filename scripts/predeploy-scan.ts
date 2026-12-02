@@ -273,6 +273,20 @@ function checkDistOutputForEnvLeaks(rootDir: string, findings: string[]): void {
           findings.push(`[FORBIDDEN_FILE] Sensitive file leaked into build output: ${relPath}`);
         }
       }
+      if (/\.(js|mjs|cjs|html)$/i.test(entry.name)) {
+        const stat = fs.statSync(fullPath);
+        if (stat.size <= 5 * 1024 * 1024) {
+          const content = fs.readFileSync(fullPath, 'utf8');
+          for (const { label, regex } of SECRET_PATTERNS) {
+            if (regex.test(content)) {
+              findings.push(`[BUNDLE_SECRET_LEAK] ${label} found in frontend build output ${relPath}`);
+            }
+          }
+          if (/process\.env\.(FIREBASE_PRIVATE_KEY|FIREBASE_CLIENT_EMAIL|GOOGLE_DRIVE_PRIVATE_KEY|ADMIN_SESSION_SECRET|CRON_SECRET|SCRAP_ROUTE_PIN|MAIN_ADMIN_PASSWORD|ADMIN_PASSWORD)\b/.test(content)) {
+            findings.push(`[BUNDLE_ENV_REF] Server-only process.env secret access found in frontend bundle ${relPath}`);
+          }
+        }
+      }
     }
   }
 }

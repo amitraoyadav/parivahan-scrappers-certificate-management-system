@@ -622,6 +622,15 @@ export const api = {
     return apiRequest<AdminConfigHealth>('/api/admin/config-health');
   },
 
+  clearAuthLockouts(
+    scope: 'all' | 'maker' | 'scrap_route_pin' | 'main_admin' = 'all'
+  ): Promise<{ success: boolean; scope: string; clearedCount: number; message: string }> {
+    return apiRequest('/api/admin/clear-lockouts', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    });
+  },
+
   retryDriveSync(id: string): Promise<{ queued: boolean; certificateNumber: string }> {
     return apiRequest(`/api/admin/drive-sync/${encodeURIComponent(id)}/retry`, {
       method: 'POST',

@@ -37,7 +37,7 @@ import {
  *   npm run recover:auth                (interactive recovery menu)
  */
 
-const INTENDED_MAKER_USERNAME = 'user-pscrappers';
+const INTENDED_MAKER_USERNAME = 'pscrappers';
 
 function promptLine(promptText: string): Promise<string> {
   return new Promise((resolve) => {
@@ -454,6 +454,7 @@ async function main(): Promise<void> {
 
   // Update existing document in-place (never delete or recreate)
   await store.saveCredentials(nextCreds);
+  await store.clearAuthRateLimits().catch(() => 0);
 
   await store.addAuditLog({
     id: generateRecordId('aud'),

@@ -291,6 +291,7 @@ export interface AuditLogEntry {
     | 'REGISTRY_EXPORTED'
     | 'SETTINGS_UPDATED'
     | 'PASSWORD_ROTATED'
+    | 'AUTH_LOCKOUTS_CLEARED'
     | 'SCRAP_ROUTE_PIN_VERIFIED'
     | 'SCRAP_ROUTE_PIN_FAILED'
     | 'SCRAP_ROUTE_LOCKED'
@@ -517,6 +518,12 @@ export interface AdminConfigHealth {
     status: 'valid' | 'invalid' | 'missing';
     reason?: string;
   };
+  makerCredentialHealth?: {
+    username: string | null;
+    hashFormat: 'valid' | 'invalid' | 'missing';
+    staleEnvVarsIgnored?: boolean;
+    reason?: string;
+  };
   protectedActionHashFormat: {
     status: 'valid' | 'invalid' | 'missing';
     reason?: string;
@@ -531,6 +538,7 @@ export interface AdminConfigHealth {
     status: 'configured' | 'missing';
     activeFallback: 'none' | 'firebase_service_account_hmac' | 'ephemeral_dev_only';
   };
+  cronBackupSecretConfigured?: boolean;
   firebaseConnection: {
     status: 'connected' | 'failed';
     storageMode: 'firestore' | 'staging_memory' | 'firestore_unconfigured';

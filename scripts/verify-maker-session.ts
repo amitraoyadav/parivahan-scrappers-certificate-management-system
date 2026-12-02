@@ -114,7 +114,7 @@ async function main(): Promise<void> {
     console.log(`Reserved Nos  : ${beforeReserved.certCount} certs / ${beforeReserved.regCount} regs\n`);
   }
 
-  const username = (await promptLine('Maker username [user-pscrappers]: ')) || 'user-pscrappers';
+  const username = (await promptLine('Maker username [pscrappers]: ')) || 'pscrappers';
   const password = await promptHidden('Maker password: ');
 
   try {

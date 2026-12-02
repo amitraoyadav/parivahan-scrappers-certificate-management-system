@@ -143,6 +143,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     driveLogs: DriveSyncLog[];
   } | null>(null);
   const [configHealth, setConfigHealth] = useState<AdminConfigHealth | null>(null);
+  const [clearingLockouts, setClearingLockouts] = useState(false);
+  const [integrityLoadError, setIntegrityLoadError] = useState<string | null>(null);
+  const [configHealthLoadError, setConfigHealthLoadError] = useState<string | null>(null);
+  const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
 
   // Password Rotation
   const [currentMainPassword, setCurrentMainPassword] = useState('');
@@ -187,14 +191,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const loadIntegrityMonitor = useCallback(async () => {
     setLoadingIntegrity(true);
+    setIntegrityLoadError(null);
+    setConfigHealthLoadError(null);
     try {
-      const res = await api.getIntegrityMonitor();
-      setIntegrityReport(res.report);
-    } catch (err) {
-      setBanner({
-        type: 'error',
-        text: err instanceof ApiError ? err.message : 'Unable to run read-only integrity audit.',
-      });
+      const [integrityOutcome, configHealthOutcome] = await Promise.allSettled([
+        api.getIntegrityMonitor(),
+        api.getAdminConfigHealth(),
+      ]);
+
+      if (integrityOutcome.status === 'fulfilled') {
+        setIntegrityReport(integrityOutcome.value.report);
+      } else {
+        const err = integrityOutcome.reason;
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to run read-only integrity audit. Existing database records were not modified.';
+        setIntegrityLoadError(message);
+        setBanner({ type: 'error', text: message });
+      }
+
+      if (configHealthOutcome.status === 'fulfilled') {
+        setConfigHealth(configHealthOutcome.value);
+      } else {
+        const err = configHealthOutcome.reason;
+        setConfigHealthLoadError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load authentication and platform configuration health.'
+        );
+      }
     } finally {
       setLoadingIntegrity(false);
     }
@@ -219,6 +245,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, []);
 
   const loadSettingsAndHealth = useCallback(async () => {
+    setSettingsLoadError(null);
     try {
       const [settingsRes, healthRes, configHealthRes] = await Promise.all([
         api.getSettings(),
@@ -232,8 +259,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setDriveEnvConfigured(settingsRes.driveEnvConfigured);
       setHealthInfo(healthRes);
       setConfigHealth(configHealthRes);
-    } catch {
-      // preserve previously loaded settings/health
+    } catch (err) {
+      setSettingsLoadError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load production configuration health from the server. Retry or check server logs.'
+      );
     }
   }, []);
 
@@ -440,6 +471,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         type: 'error',
         text: err instanceof ApiError ? err.message : 'Password rotation failed.',
       });
+    }
+  };
+
+  const handleClearLockouts = async () => {
+    setBanner(null);
+    setClearingLockouts(true);
+    try {
+      const res = await api.clearAuthLockouts('all');
+      setBanner({
+        type: 'success',
+        text: `${res.message} (${res.clearedCount} active lockout record${res.clearedCount === 1 ? '' : 's'} cleared.)`,
+      });
+      await loadAuditLogs();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err instanceof ApiError ? err.message : 'Failed to clear login lockouts.',
+      });
+    } finally {
+      setClearingLockouts(false);
     }
   };
 
@@ -954,6 +1005,164 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
 
+          {integrityLoadError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-300 text-red-950 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                <span>Production Health Audit Error: {integrityLoadError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadIntegrityMonitor()}
+                className="px-3 py-1.5 rounded-md bg-white border border-red-300 hover:bg-red-100 text-red-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Retry Audit
+              </button>
+            </div>
+          )}
+
+          {configHealthLoadError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-300 text-red-950 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                <span>Authentication &amp; Platform Configuration Check Error: {configHealthLoadError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadIntegrityMonitor()}
+                className="px-3 py-1.5 rounded-md bg-white border border-red-300 hover:bg-red-100 text-red-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Retry Config Check
+              </button>
+            </div>
+          )}
+
+          {configHealth && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="font-display font-bold text-sm text-[#0B1F3A]">
+                  Production Authentication &amp; Platform Configuration Status
+                </h3>
+                <div className="flex items-center gap-3">
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Checked: {new Date(configHealth.checkedAt).toLocaleTimeString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleClearLockouts}
+                    disabled={clearingLockouts}
+                    className="px-2.5 py-1 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-[11px] font-semibold text-[#0B1F3A] cursor-pointer"
+                  >
+                    {clearingLockouts ? 'Clearing Lockouts...' : 'Clear Login & PIN Lockouts'}
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Firebase Connectivity</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.firebaseConnection.status === 'connected'
+                        ? 'text-[#059669]'
+                        : 'text-red-700'
+                    }`}
+                  >
+                    {configHealth.firebaseConnection.status.toUpperCase()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.firebaseConnection.storageMode} ({configHealth.firebaseConnection.latencyMs}ms)
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Maker Authentication</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.makerCredentialHealth?.hashFormat === 'valid'
+                        ? 'text-[#059669]'
+                        : 'text-red-700'
+                    }`}
+                  >
+                    {(configHealth.makerCredentialHealth?.hashFormat ?? 'missing').toUpperCase()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.makerCredentialHealth?.username || 'Not set'}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Main Core Admin Auth</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.mainAdminHashFormat.status === 'valid'
+                        ? 'text-[#059669]'
+                        : 'text-red-700'
+                    }`}
+                  >
+                    {configHealth.mainAdminHashFormat.status.toUpperCase()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.mainAdminCredentialSource.authoritativeSource ===
+                    'firestore_admins_primary_credentials'
+                      ? 'Firestore authoritative'
+                      : configHealth.mainAdminCredentialSource.authoritativeSource}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Scrap Route PIN</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.scrapRoutePin.status === 'configured'
+                        ? 'text-[#059669]'
+                        : 'text-red-700'
+                    }`}
+                  >
+                    {configHealth.scrapRoutePin.status.toUpperCase()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.scrapRoutePin.sourceEnvVar
+                      ? `${configHealth.scrapRoutePin.sourceEnvVar} (${configHealth.scrapRoutePin.mode})`
+                      : 'Set SCRAP_ROUTE_PIN'}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Session Signing</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.sessionSigningSecret.status === 'configured'
+                        ? 'text-[#059669]'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {configHealth.sessionSigningSecret.status.toUpperCase()}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.sessionSigningSecret.activeFallback === 'none'
+                      ? 'ADMIN_SESSION_SECRET'
+                      : configHealth.sessionSigningSecret.activeFallback}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <p className="text-[11px] text-slate-500">Scheduled Backup Cron</p>
+                  <p
+                    className={`font-mono font-bold mt-1 ${
+                      configHealth.cronBackupSecretConfigured ? 'text-[#059669]' : 'text-amber-700'
+                    }`}
+                  >
+                    {configHealth.cronBackupSecretConfigured ? 'CONFIGURED' : 'NOT SET'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                    {configHealth.cronBackupSecretConfigured ? 'Daily 02:00 UTC' : 'Set CRON_SECRET'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {integrityReport ? (
             <>
               {/* Backup Failure Alert Banner */}
@@ -978,7 +1187,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {/* All 13 Required Permanent Database Health Metrics */}
+              {/* All Permanent Database Health Metrics (Brand counts, Integrity, Duplicates, Missing PDFs, Backups, Audit) */}
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
                   <p className="text-xs text-slate-500">Total Parivahan Certificates</p>
@@ -1044,6 +1253,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     }`}
                   >
                     {integrityReport.counts.duplicateWarnings}
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-xl p-4">
+                  <p className="text-xs text-slate-500">Missing PDF Copies</p>
+                  <p
+                    className={`font-mono text-2xl font-bold mt-1 tabular-nums ${
+                      integrityReport.counts.missingDrivePdfs === 0
+                        ? 'text-[#059669]'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    {integrityReport.counts.missingDrivePdfs}
                   </p>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -2036,6 +2257,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </dd>
                   </div>
 
+                  {configHealth.makerCredentialHealth && (
+                    <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                      <dt className="text-slate-600">Maker Login Account</dt>
+                      <dd className="text-right">
+                        <span
+                          className={`font-mono font-semibold ${
+                            configHealth.makerCredentialHealth.hashFormat === 'valid'
+                              ? 'text-[#059669]'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          {configHealth.makerCredentialHealth.username || 'NOT SET'} &middot;{' '}
+                          {configHealth.makerCredentialHealth.hashFormat.toUpperCase()}
+                        </span>
+                        {configHealth.makerCredentialHealth.staleEnvVarsIgnored && (
+                          <div className="text-[11px] text-amber-700 mt-0.5">
+                            Vercel ADMIN_USERNAME / ADMIN_PASSWORD env var ignored (Firestore is
+                            authoritative)
+                          </div>
+                        )}
+                        {configHealth.makerCredentialHealth.reason && (
+                          <div className="text-[11px] text-red-700 font-mono mt-0.5">
+                            {configHealth.makerCredentialHealth.reason}
+                          </div>
+                        )}
+                      </dd>
+                    </div>
+                  )}
+
+                  <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
+                    <dt className="text-slate-600">Scheduled Backup Cron</dt>
+                    <dd className="text-right">
+                      <span
+                        className={`font-mono font-semibold ${
+                          configHealth.cronBackupSecretConfigured
+                            ? 'text-[#059669]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {configHealth.cronBackupSecretConfigured ? 'CONFIGURED' : 'NOT SET'}
+                      </span>
+                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                        {configHealth.cronBackupSecretConfigured
+                          ? 'CRON_SECRET set (daily 02:00 UTC)'
+                          : 'Set CRON_SECRET in Vercel Production'}
+                      </div>
+                    </dd>
+                  </div>
+
                   <div className="flex items-start justify-between py-2 gap-4">
                     <dt className="text-slate-600">Firebase Connection</dt>
                     <dd className="text-right">
@@ -2057,9 +2327,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </dd>
                   </div>
                 </dl>
+              ) : settingsLoadError ? (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs space-y-2"
+                >
+                  <p className="font-semibold">{settingsLoadError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void loadSettingsAndHealth()}
+                    className="px-2.5 py-1 rounded bg-white border border-red-300 hover:bg-red-100 font-semibold text-red-900 cursor-pointer"
+                  >
+                    Retry Health Check
+                  </button>
+                </div>
               ) : (
                 <p className="text-xs text-slate-500">Loading configuration health status...</p>
               )}
+
+              <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Clears temporary Maker, Admin, and Scrap Route PIN cooldown lockouts across all
+                  servers without changing passwords or touching certificates.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleClearLockouts}
+                  disabled={clearingLockouts}
+                  className="shrink-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#0B1F3A] cursor-pointer"
+                >
+                  {clearingLockouts ? 'Clearing Lockouts...' : 'Clear Login & PIN Lockouts'}
+                </button>
+              </div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl p-6">

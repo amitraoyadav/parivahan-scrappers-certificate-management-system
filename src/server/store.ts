@@ -62,6 +62,18 @@ export interface StoredSession {
   revokedAt?: string;
 }
 
+export type AuthRateLimitScope = 'maker' | 'main_admin' | 'scrap_route_pin';
+
+export interface AuthRateLimitRecord {
+  keyHash: string;
+  scope: AuthRateLimitScope;
+  failures: number[];
+  lockedUntil: number;
+  softLockCycles: number;
+  lastFailureAt: number;
+  updatedAt: string;
+}
+
 export interface IdempotencyRecord {
   key: string;
   certificateId: string;
@@ -106,6 +118,10 @@ export interface RegistryStore {
   getSession(sessionId: string): Promise<StoredSession | null>;
   updateSessionScrapRouteAuth(sessionId: string, authorizedUntil: number | null): Promise<void>;
   revokeSession(sessionId: string): Promise<void>;
+  getAuthRateLimit(keyHash: string): Promise<AuthRateLimitRecord | null>;
+  saveAuthRateLimit(record: AuthRateLimitRecord): Promise<void>;
+  deleteAuthRateLimit(keyHash: string): Promise<void>;
+  clearAuthRateLimits(scope?: AuthRateLimitScope): Promise<number>;
   getSettings(): Promise<SystemSettings>;
   saveSettings(settings: SystemSettings): Promise<void>;
 
@@ -195,6 +211,7 @@ export class StagingMemoryStore implements RegistryStore {
 
   private credentials: StoredCredentials | null = null;
   private sessions = new Map<string, StoredSession>();
+  private authRateLimits = new Map<string, AuthRateLimitRecord>();
   private settings: SystemSettings = { ...DEFAULT_SETTINGS };
   private certificates = new Map<string, CertificateRecord>();
   private certificateVersions = new Map<string, CertificateVersionDocument>();
@@ -274,6 +291,30 @@ export class StagingMemoryStore implements RegistryStore {
         scrapRouteAuthorizedUntil: undefined,
       });
     }
+  }
+
+  async getAuthRateLimit(keyHash: string): Promise<AuthRateLimitRecord | null> {
+    const found = this.authRateLimits.get(keyHash);
+    return found ? structuredClone(found) : null;
+  }
+
+  async saveAuthRateLimit(record: AuthRateLimitRecord): Promise<void> {
+    this.authRateLimits.set(record.keyHash, structuredClone(record));
+  }
+
+  async deleteAuthRateLimit(keyHash: string): Promise<void> {
+    this.authRateLimits.delete(keyHash);
+  }
+
+  async clearAuthRateLimits(scope?: AuthRateLimitScope): Promise<number> {
+    let removed = 0;
+    for (const [key, rec] of this.authRateLimits.entries()) {
+      if (!scope || rec.scope === scope) {
+        this.authRateLimits.delete(key);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   async getSettings(): Promise<SystemSettings> {
@@ -668,12 +709,24 @@ export class StagingMemoryStore implements RegistryStore {
       payloadJson,
     };
     this.backups.set(doc.id, doc);
-    // Read-back verification before marking snapshot verified
+    // Read-back SHA-256 + 6-dimension completeness verification before marking snapshot verified
     const readBack = this.backups.get(doc.id);
-    const verified = Boolean(readBack && computeSha256(readBack.payloadJson) === sha256Checksum);
-    if (!verified) {
+    const shaOk = Boolean(readBack && computeSha256(readBack.payloadJson) === sha256Checksum);
+    const completeness = readBack
+      ? verifyBackupPayloadCompleteness(readBack.payloadJson, {
+          certificates: certs,
+          reservedCertCount: this.reservedCertNumbers.size,
+          reservedRegCount: this.reservedRegNumbers.size,
+          vehicleRegCount: this.vehicleRegistrationRegistry.size,
+          certificateVersionCount: this.certificateVersions.size,
+        })
+      : { ok: false as const, reason: 'missing_read_back' };
+    if (!shaOk || !completeness.ok) {
       this.backups.delete(doc.id);
-      throw new Error('Backup read-back SHA-256 verification failed. Previous good backups preserved.');
+      const detail = !completeness.ok ? completeness.reason : 'SHA-256 mismatch';
+      throw new Error(
+        `Backup post-write verification failed (${detail}). Previous good backups remain untouched.`
+      );
     }
     doc.verified = true;
     const { payloadJson: _omitted, ...meta } = doc;
@@ -845,6 +898,66 @@ export function decodeBackupPayloadChunks(chunks: string[]): string {
   const b64 = chunks.join('');
   const compressed = Buffer.from(b64, 'base64');
   return gunzipSync(compressed).toString('utf8');
+}
+
+export function verifyBackupPayloadCompleteness(
+  payloadJson: string,
+  expected: {
+    certificates: CertificateRecord[];
+    reservedCertCount: number;
+    reservedRegCount: number;
+    vehicleRegCount: number;
+    certificateVersionCount: number;
+  }
+): { ok: true } | { ok: false; reason: string } {
+  let parsed: {
+    certificates?: CertificateRecord[];
+    reservedCertNumbers?: unknown[];
+    reservedRegNumbers?: unknown[];
+    vehicleRegistrationRegistry?: unknown[];
+    certificateVersions?: unknown[];
+    pdfReferences?: unknown[];
+  };
+  try {
+    parsed = JSON.parse(payloadJson) as typeof parsed;
+  } catch {
+    return { ok: false, reason: 'read_back_json_parse_failed' };
+  }
+  if (!Array.isArray(parsed.certificates) || parsed.certificates.length !== expected.certificates.length) {
+    return {
+      ok: false,
+      reason: `certificate_count_mismatch_${parsed.certificates?.length ?? 'missing'}_vs_${expected.certificates.length}`,
+    };
+  }
+  if (!Array.isArray(parsed.reservedCertNumbers) || parsed.reservedCertNumbers.length !== expected.reservedCertCount) {
+    return { ok: false, reason: 'reserved_cert_number_count_mismatch' };
+  }
+  if (!Array.isArray(parsed.reservedRegNumbers) || parsed.reservedRegNumbers.length !== expected.reservedRegCount) {
+    return { ok: false, reason: 'reserved_reg_number_count_mismatch' };
+  }
+  if (
+    !Array.isArray(parsed.vehicleRegistrationRegistry) ||
+    parsed.vehicleRegistrationRegistry.length !== expected.vehicleRegCount
+  ) {
+    return { ok: false, reason: 'vehicle_registration_registry_count_mismatch' };
+  }
+  if (
+    !Array.isArray(parsed.certificateVersions) ||
+    parsed.certificateVersions.length !== expected.certificateVersionCount
+  ) {
+    return { ok: false, reason: 'historical_versions_count_mismatch' };
+  }
+  if (!Array.isArray(parsed.pdfReferences) || parsed.pdfReferences.length !== expected.certificates.length) {
+    return { ok: false, reason: 'pdf_references_count_mismatch' };
+  }
+  const expectedHashes = new Map(expected.certificates.map((c) => [c.id, c.canonicalHash]));
+  for (const cert of parsed.certificates) {
+    const expHash = expectedHashes.get(cert.id);
+    if (!expHash || cert.canonicalHash !== expHash) {
+      return { ok: false, reason: `integrity_hash_mismatch_on_${cert.id}` };
+    }
+  }
+  return { ok: true };
 }
 
 interface FirestoreBackupMetadataDoc extends BackupSnapshot {
@@ -1268,6 +1381,33 @@ export class FirestoreRestStore implements RegistryStore {
     };
     delete next.scrapRouteAuthorizedUntil;
     await this.setDoc('auth_sessions', encodeDocKey(sessionId), next);
+  }
+
+  async getAuthRateLimit(keyHash: string): Promise<AuthRateLimitRecord | null> {
+    return this.getDoc<AuthRateLimitRecord>('auth_rate_limits', encodeDocKey(keyHash));
+  }
+
+  async saveAuthRateLimit(record: AuthRateLimitRecord): Promise<void> {
+    await this.setDoc('auth_rate_limits', encodeDocKey(record.keyHash), record);
+  }
+
+  async deleteAuthRateLimit(keyHash: string): Promise<void> {
+    await this.deleteDoc('auth_rate_limits', encodeDocKey(keyHash));
+  }
+
+  async clearAuthRateLimits(scope?: AuthRateLimitScope): Promise<number> {
+    const records = await this.listCollection<AuthRateLimitRecord>('auth_rate_limits');
+    const matching = scope ? records.filter((r) => r.scope === scope) : records;
+    if (matching.length === 0) return 0;
+    const writes = matching
+      .filter((r) => Boolean(r.keyHash))
+      .map((r) => ({
+        delete: `${this.docRoot}/auth_rate_limits/${encodeDocKey(r.keyHash)}`,
+      }));
+    if (writes.length > 0) {
+      await this.commitWritesInBatches(writes, 350);
+    }
+    return writes.length;
   }
 
   async getSettings(): Promise<SystemSettings> {
@@ -1798,6 +1938,18 @@ export class FirestoreRestStore implements RegistryStore {
         `Backup post-write SHA-256 verification failed for ${backupId}. Previous good backups remain untouched.`
       );
     }
+    const completeness = verifyBackupPayloadCompleteness(readBackPayload, {
+      certificates: certs,
+      reservedCertCount: reservedCerts.length,
+      reservedRegCount: reservedRegs.length,
+      vehicleRegCount: vehicleRegRecords.length,
+      certificateVersionCount: certificateVersions.length,
+    });
+    if (!completeness.ok) {
+      throw new Error(
+        `Backup completeness verification failed for ${backupId} (${completeness.reason}). Previous good backups remain untouched.`
+      );
+    }
 
     const metaDoc: FirestoreBackupMetadataDoc = {
       ...verifyMetaDraft,
@@ -2017,6 +2169,10 @@ class UnconfiguredProductionStore implements RegistryStore {
   async getSession() { return null; }
   async updateSessionScrapRouteAuth() { /* no-op while unconfigured */ }
   async revokeSession() { /* no-op while unconfigured */ }
+  async getAuthRateLimit() { return null; }
+  async saveAuthRateLimit() { /* no-op while unconfigured */ }
+  async deleteAuthRateLimit() { /* no-op while unconfigured */ }
+  async clearAuthRateLimits() { return 0; }
   async getSettings() {
     return {
       ...DEFAULT_SETTINGS,
