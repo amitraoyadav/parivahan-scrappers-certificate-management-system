@@ -6,6 +6,9 @@ import { formatChassisOrEngine } from '../shared/vehicleData';
 export const COMPANY_HEADER_NAME = 'PARIVAHAN SCRAPPERS';
 export const COMPANY_BOTTOM_SUBTITLE = 'A UNIT OF SCRAP ROUTE';
 export const SCRAP_ROUTE_HEADER_NAME = 'SCRAP ROUTE';
+export const SCRAP_ROUTE_UNIT_SUBTITLE = 'A Unit of Scrap Route (Verified)';
+export const SCRAP_ROUTE_ISSUER_DESCRIPTION =
+  'This certificate is issued by PARIVAHAN SCRAPPERS, a verified unit of Scrap Route, confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.';
 export const COMPANY_ADDRESS_LINE = 'B12, Dwarka, New Delhi.';
 export const COMPANY_PHONE_LINE = '8506925495';
 export const COMPANY_WEBSITE_LINE = 'https://parivahanscrappers.netlify.app/';
@@ -55,11 +58,21 @@ export function formatDisplayDate(isoDate: string): string {
   return `${parts[2]}-${parts[1]}-${parts[0]}`;
 }
 
+export interface PdfVerificationStatus {
+  confirmed: boolean;
+  statusLabel?: string;
+}
+
 export interface PdfBrandingOptions {
   customDomain?: string;
   authorizedSignatory?: string;
   signatoryDesignation?: string;
   unhideChassisEngine?: boolean;
+  /**
+   * Optional real verification status returned by the existing /api/verify endpoint.
+   * Only rendered on Scrap Route PDFs when confirmed === true; never fabricated.
+   */
+  verificationStatus?: PdfVerificationStatus;
 }
 
 type Rgb = [number, number, number];
@@ -111,26 +124,26 @@ const PARIVAHAN_COLORS: BrandPalette = {
 };
 
 const SCRAP_ROUTE_COLORS: BrandPalette = {
-  primary: [20, 34, 48], // #142230 refined charcoal-slate
-  sectionText: [6, 95, 70], // #065F46 deep recycling emerald
-  subtitle: [30, 58, 52], // #1E3A34
-  inkDark: [26, 36, 48], // #1A2430
+  primary: [13, 40, 71], // #0D2847 official navy blue
+  sectionText: [20, 62, 109], // #143E6D deep navy
+  subtitle: [30, 58, 95], // #1E3A5F
+  inkDark: [29, 41, 61], // #1D293D
   inkBody: [51, 65, 85], // #334155
   inkMuted: [71, 85, 105], // #475569
-  leafGreen: [5, 110, 78], // #056E4E
-  smallLeafGreen: [4, 120, 87], // #047857
-  bannerFill: [224, 242, 233], // #E0F2E9
-  bannerText: [6, 78, 59], // #064E3B
-  sectionFill: [227, 241, 234], // #E3F1EA
-  tableBorder: [179, 212, 198], // #B3D4C6
-  subtleBorder: [198, 214, 206], // #C6D6CE
-  footerRule: [156, 174, 166], // #9CAEA6
-  signatureBlue: [15, 76, 129], // #0F4C81
-  greenBoxFill: [236, 248, 242], // #ECF8F2
-  greenBoxBorder: [189, 220, 206], // #BDDCCE
-  greenBoxText: [15, 61, 46], // #0F3D2E
-  watermarkStroke: [220, 229, 224], // #DCE5E0
-  watermarkText: [222, 230, 226], // #DEE6E2
+  leafGreen: [0, 96, 69], // #006045 official recycling green
+  smallLeafGreen: [0, 122, 85], // #007A55
+  bannerFill: [225, 238, 230], // #E1EEE6
+  bannerText: [34, 77, 54], // #224D36
+  sectionFill: [220, 232, 245], // #DCE8F5
+  tableBorder: [180, 203, 229], // #B4CBE5
+  subtleBorder: [202, 213, 226], // #CAD5E2
+  footerRule: [158, 169, 181], // #9EA9B5
+  signatureBlue: [13, 71, 161], // #0D47A1
+  greenBoxFill: [237, 247, 242], // #EDF7F2
+  greenBoxBorder: [207, 223, 214], // #CFDFD6
+  greenBoxText: [20, 56, 40], // #143828
+  watermarkStroke: [222, 227, 224], // #DEE3E0
+  watermarkText: [224, 228, 226], // #E0E4E2
 };
 
 function getBrandPalette(brand: CertificateBrand): BrandPalette {
@@ -382,6 +395,28 @@ function drawGlobeIcon(doc: jsPDF, cx: number, cy: number, r: number, color: Rgb
 }
 
 /**
+ * Draws a subtle circular verification badge with a crisp white checkmark (used on Scrap Route PDF).
+ */
+function drawVerifiedCheckBadge(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  r: number,
+  fillColor: Rgb
+): void {
+  doc.saveGraphicsState();
+  doc.setFillColor(...fillColor);
+  doc.circle(cx, cy, r, 'F');
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(Math.max(0.24, r * 0.24));
+  doc.setLineCap('round');
+  doc.setLineJoin('round');
+  doc.line(cx - r * 0.46, cy + r * 0.04, cx - r * 0.1, cy + r * 0.38);
+  doc.line(cx - r * 0.1, cy + r * 0.38, cx + r * 0.5, cy - r * 0.34);
+  doc.restoreGraphicsState();
+}
+
+/**
  * Draws the subtle circular watermark behind the central certificate content.
  * Matches the exact circular rings, top/bottom curved text arcs, and faint inner emblem
  * visible behind the intro paragraph, Owner/Vehicle tables, and Section C in PS-26-R1001042.pdf.
@@ -605,17 +640,28 @@ function drawIntroParagraph(
   y: number,
   maxWidth: number,
   brandHeaderName: string,
-  palette: BrandPalette
+  palette: BrandPalette,
+  isScrapRoute = false
 ): void {
-  const words: Array<{ text: string; bold: boolean }> = [
-    ...'This is to certify that the motor vehicle mentioned below has been received by'
-      .split(' ')
-      .map((text) => ({ text, bold: false })),
-    { text: brandHeaderName, bold: true },
-    ...'for dismantling and environmentally sound recycling, in accordance with the provisions of the Vehicle Scrappage Policy and all applicable environmental regulations.'
-      .split(' ')
-      .map((text) => ({ text, bold: false })),
-  ];
+  const words: Array<{ text: string; bold: boolean }> = isScrapRoute
+    ? [
+        ...'This certificate is issued by'.split(' ').map((text) => ({ text, bold: false })),
+        { text: `${COMPANY_HEADER_NAME},`, bold: true },
+        ...'a verified unit of'.split(' ').map((text) => ({ text, bold: false })),
+        { text: 'Scrap Route,', bold: true },
+        ...'confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.'
+          .split(' ')
+          .map((text) => ({ text, bold: false })),
+      ]
+    : [
+        ...'This is to certify that the motor vehicle mentioned below has been received by'
+          .split(' ')
+          .map((text) => ({ text, bold: false })),
+        { text: brandHeaderName, bold: true },
+        ...'for dismantling and environmentally sound recycling, in accordance with the provisions of the Vehicle Scrappage Policy and all applicable environmental regulations.'
+          .split(' ')
+          .map((text) => ({ text, bold: false })),
+      ];
 
   const fontSize = 9.35;
   const lineHeight = 4.65;
@@ -744,25 +790,49 @@ export async function buildCertificatePdfDoc(
   // =========================================================================
   // 3. TOP HEADER — BRANDING & RESPONSIBLE RECYCLING PANEL
   // =========================================================================
-  doc.setFont('times', 'bold');
-  doc.setFontSize(isScrapRoute ? 24.5 : 23.2);
-  doc.setTextColor(...palette.primary);
-  doc.text(brandHeaderName, contentX, 17.6);
-
-  // Contact Rows with crisp vector icons (NO top subtitle; website shown ONLY on Parivahan)
   const iconX = 10.4;
   const contactTextX = 14.2;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.3);
-  doc.setTextColor(...palette.inkDark);
 
-  drawPinIcon(doc, iconX, isScrapRoute ? 26.8 : 25.4, palette.primary);
-  doc.text(COMPANY_ADDRESS_LINE, contactTextX, isScrapRoute ? 27.6 : 26.2);
+  if (isScrapRoute) {
+    doc.setFont('times', 'bold');
+    doc.setFontSize(22.8);
+    doc.setTextColor(...palette.primary);
+    doc.text(COMPANY_HEADER_NAME, contentX, 16.4);
 
-  drawPhoneIcon(doc, iconX, isScrapRoute ? 32.8 : 31.0, palette.primary);
-  doc.text(COMPANY_PHONE_LINE, contactTextX, isScrapRoute ? 33.7 : 31.9);
+    // Elegant verified unit subtitle directly under PARIVAHAN SCRAPPERS
+    drawVerifiedCheckBadge(doc, iconX + 0.1, 21.15, 1.4, palette.leafGreen);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(...palette.leafGreen);
+    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contactTextX, 22.15);
 
-  if (!isScrapRoute) {
+    // Contact rows spaced cleanly below the verified subtitle (no Netlify website on Scrap Route)
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.3);
+    doc.setTextColor(...palette.inkDark);
+
+    drawPinIcon(doc, iconX, 28.5, palette.primary);
+    doc.text(COMPANY_ADDRESS_LINE, contactTextX, 29.3);
+
+    drawPhoneIcon(doc, iconX, 34.4, palette.primary);
+    doc.text(COMPANY_PHONE_LINE, contactTextX, 35.3);
+  } else {
+    doc.setFont('times', 'bold');
+    doc.setFontSize(23.2);
+    doc.setTextColor(...palette.primary);
+    doc.text(brandHeaderName, contentX, 17.6);
+
+    // Contact Rows with crisp vector icons (NO top subtitle; website shown ONLY on Parivahan)
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.3);
+    doc.setTextColor(...palette.inkDark);
+
+    drawPinIcon(doc, iconX, 25.4, palette.primary);
+    doc.text(COMPANY_ADDRESS_LINE, contactTextX, 26.2);
+
+    drawPhoneIcon(doc, iconX, 31.0, palette.primary);
+    doc.text(COMPANY_PHONE_LINE, contactTextX, 31.9);
+
     drawGlobeIcon(doc, iconX, 36.8, 1.35, palette.primary);
     doc.setTextColor(...palette.primary);
     doc.text(COMPANY_WEBSITE_LINE, contactTextX, 37.6);
@@ -839,7 +909,7 @@ export async function buildCertificatePdfDoc(
   // =========================================================================
   // 6. INTRODUCTORY PARAGRAPH
   // =========================================================================
-  drawIntroParagraph(doc, contentX, 87.9, contentW, brandHeaderName, palette);
+  drawIntroParagraph(doc, contentX, 87.9, contentW, brandHeaderName, palette, isScrapRoute);
 
   // =========================================================================
   // 7. SECTION A — OWNER DETAILS (Address & ID Proof are optional)
@@ -1229,58 +1299,230 @@ export async function buildCertificatePdfDoc(
   // =========================================================================
   const authBaseY = Number((secCY + 36.9 + extraTermStep * 3 + savedSpace * 0.25).toFixed(2));
 
-  // Left: Brand Authorisation & Signature
-  // Parivahan: Line 1 "PARIVAHAN SCRAPPERS", Line 2 "A UNIT OF SCRAP ROUTE"
-  // Scrap Route: Line 1 "SCRAP ROUTE" ONLY (no Parivahan wording, no second subtitle)
-  doc.setFont('times', 'bold');
-  doc.setFontSize(9.2);
-  doc.setTextColor(...palette.primary);
-  doc.text(brandHeaderName, contentX, authBaseY + 2.6);
+  if (isScrapRoute) {
+    // Scrap Route Bottom Signature Section:
+    // PARIVAHAN SCRAPPERS / A Unit of Scrap Route (Verified) / Signature / Authorised Signatory / Digitally Signed Certificate
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(...palette.primary);
+    doc.text(COMPANY_HEADER_NAME, contentX, authBaseY + 2.2);
 
-  if (!isScrapRoute) {
+    doc.setFont('times', 'bold');
+    doc.setFontSize(7.6);
+    doc.setTextColor(...palette.leafGreen);
+    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contentX, authBaseY + 5.3);
+
+    // Existing Handwritten Blue Signature
+    drawBlueSignatureStroke(doc, 11.6, authBaseY + 7.6, palette);
+
+    // Signature Rule & Authorised Signatory
+    doc.setDrawColor(...palette.primary);
+    doc.setLineWidth(0.32);
+    doc.line(contentX, authBaseY + 14.3, 58.0, authBaseY + 14.3);
+
+    doc.setFont('times', 'bold');
+    doc.setFontSize(8.6);
+    doc.setTextColor(...palette.primary);
+    doc.text('Authorised Signatory', contentX, authBaseY + 17.6);
+
+    drawVerifiedCheckBadge(doc, contentX + 1.2, authBaseY + 20.1, 1.05, palette.leafGreen);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.0);
+    doc.setTextColor(...palette.leafGreen);
+    doc.text('Digitally Signed Certificate', contentX + 3.1, authBaseY + 20.9);
+
+    // Middle: Vertical Divider + 3 Environmental Responsibility Badges
+    doc.setDrawColor(...palette.subtleBorder);
+    doc.setLineWidth(0.25);
+    doc.line(89.8, authBaseY + 2.8, 89.8, authBaseY + 19.4);
+    drawEcoBadges(doc, 95.0, 99.0, authBaseY + 5.3, palette);
+
+    // Right: Green Message Panel
+    const greenBoxX = 154.8;
+    const greenBoxY = authBaseY;
+    const greenBoxW = 46.2;
+    const greenBoxH = 21.6;
+    const greenBoxCx = greenBoxX + greenBoxW / 2;
+
+    doc.setFillColor(...palette.greenBoxFill);
+    doc.setDrawColor(...palette.greenBoxBorder);
+    doc.setLineWidth(0.35);
+    doc.rect(greenBoxX, greenBoxY, greenBoxW, greenBoxH, 'FD');
+
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.4);
+    doc.setTextColor(...palette.greenBoxText);
+    doc.text('End-of-Life', greenBoxCx, greenBoxY + 8.1, { align: 'center' });
+    doc.text('Vehicles Deserve', greenBoxCx, greenBoxY + 12.0, { align: 'center' });
+    doc.text('a Better Future.', greenBoxCx, greenBoxY + 15.9, { align: 'center' });
+
+    // =========================================================================
+    // 10B. BOTTOM DIGITAL VERIFICATION SECTION (SCRAP ROUTE ONLY)
+    // =========================================================================
+    const verifyBoxY = 261.2;
+    const verifyBoxH = 20.1;
+
+    // Formal bordered container with navy border, subtle pale-green surface & emerald left accent bar
+    doc.setFillColor(243, 249, 246);
+    doc.setDrawColor(...palette.tableBorder);
+    doc.setLineWidth(0.35);
+    doc.rect(contentX, verifyBoxY, contentW, verifyBoxH, 'FD');
+
+    doc.setFillColor(...palette.leafGreen);
+    doc.rect(contentX, verifyBoxY, 1.4, verifyBoxH, 'F');
+
+    // Right compact QR container using existing generated qrDataUrl
+    const miniQrBoxSize = 16.6;
+    const miniQrBoxX = contentRight - 1.8 - miniQrBoxSize;
+    const miniQrBoxY = verifyBoxY + (verifyBoxH - miniQrBoxSize) / 2;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(...palette.subtleBorder);
+    doc.setLineWidth(0.28);
+    doc.roundedRect(miniQrBoxX, miniQrBoxY, miniQrBoxSize, miniQrBoxSize, 0.8, 0.8, 'FD');
+
+    const miniQrImgSize = 15.0;
+    doc.addImage(
+      qrDataUrl,
+      'PNG',
+      miniQrBoxX + (miniQrBoxSize - miniQrImgSize) / 2,
+      miniQrBoxY + (miniQrBoxSize - miniQrImgSize) / 2,
+      miniQrImgSize,
+      miniQrImgSize
+    );
+
+    const vLeftX = contentX + 3.6;
+    const vRightLimit = miniQrBoxX - 3.0;
+    const vTextMaxW = vRightLimit - vLeftX;
+
+    // Heading row: Verified symbol + DIGITALLY SIGNED & ONLINE VERIFIABLE
+    drawVerifiedCheckBadge(doc, vLeftX + 1.35, verifyBoxY + 3.55, 1.35, palette.leafGreen);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(8.6);
+    doc.setTextColor(...palette.primary);
+    doc.text('DIGITALLY SIGNED & ONLINE VERIFIABLE', vLeftX + 3.9, verifyBoxY + 4.5);
+
+    // Optional confirmed verification status — rendered ONLY when confirmed by existing /api/verify
+    if (options?.verificationStatus?.confirmed === true) {
+      const confirmedLabel =
+        (options.verificationStatus.statusLabel || 'VERIFIED ONLINE').trim().toUpperCase();
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(...palette.leafGreen);
+      doc.text(`STATUS: ${confirmedLabel}`, vRightLimit, verifyBoxY + 4.4, { align: 'right' });
+    }
+
+    // Description line
+    doc.setFont('times', 'normal');
+    doc.setFontSize(7.85);
+    doc.setTextColor(...palette.inkBody);
+    drawFittedSingleLine(
+      doc,
+      'This certificate can be independently verified online using its unique QR code and Certificate Number.',
+      vLeftX,
+      verifyBoxY + 8.6,
+      vTextMaxW,
+      'times',
+      'normal',
+      7.85,
+      6.8
+    );
+
+    // Subtle horizontal separator
+    doc.setDrawColor(...palette.greenBoxBorder);
+    doc.setLineWidth(0.22);
+    doc.line(vLeftX, verifyBoxY + 10.35, vRightLimit, verifyBoxY + 10.35);
+
+    // Unique Certificate Number row
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...palette.inkMuted);
+    const certNoLabel = 'Certificate Number: ';
+    doc.text(certNoLabel, vLeftX, verifyBoxY + 13.8);
+    const certNoLabelW = doc.getTextWidth(certNoLabel);
+
+    doc.setTextColor(...palette.primary);
+    drawFittedSingleLine(
+      doc,
+      cert.certificateNumber,
+      vLeftX + certNoLabelW,
+      verifyBoxY + 13.8,
+      vTextMaxW - certNoLabelW,
+      'helvetica',
+      'bold',
+      7.5,
+      6.5
+    );
+
+    // Real Certificate Verification URL row (exact URL from existing buildVerificationUrl)
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(...palette.inkMuted);
+    const verifyUrlLabel = 'Verification URL: ';
+    doc.text(verifyUrlLabel, vLeftX, verifyBoxY + 17.7);
+    const verifyUrlLabelW = doc.getTextWidth(verifyUrlLabel);
+
+    doc.setTextColor(...palette.sectionText);
+    drawFittedSingleLine(
+      doc,
+      verifyUrl,
+      vLeftX + verifyUrlLabelW,
+      verifyBoxY + 17.7,
+      vTextMaxW - verifyUrlLabelW,
+      'helvetica',
+      'normal',
+      7.0,
+      5.6
+    );
+  } else {
+    // Standard Parivahan Scrappers Authorisation & Signature (100% preserved)
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(...palette.primary);
+    doc.text(brandHeaderName, contentX, authBaseY + 2.6);
+
     doc.setFont('times', 'bold');
     doc.setFontSize(7.5);
     doc.setTextColor(...palette.inkMuted);
     doc.text(COMPANY_BOTTOM_SUBTITLE, contentX, authBaseY + 6.0);
+
+    // Handwritten Blue Signature
+    drawBlueSignatureStroke(doc, 11.6, authBaseY + 9.9, palette);
+
+    // Signature Rule & Label
+    doc.setDrawColor(...palette.primary);
+    doc.setLineWidth(0.32);
+    doc.line(contentX, authBaseY + 17.9, 54.7, authBaseY + 17.9);
+
+    doc.setFont('times', 'bold');
+    doc.setFontSize(8.8);
+    doc.setTextColor(...palette.primary);
+    doc.text('Authorised Signatory', contentX, authBaseY + 21.7);
+
+    // Middle: Vertical Divider + 3 Environmental Responsibility Badges
+    doc.setDrawColor(...palette.subtleBorder);
+    doc.setLineWidth(0.25);
+    doc.line(89.8, authBaseY + 3.6, 89.8, authBaseY + 20.0);
+    drawEcoBadges(doc, 95.0, 99.0, authBaseY + 6.1, palette);
+
+    // Right: Green Message Panel
+    const greenBoxX = 154.8;
+    const greenBoxY = authBaseY;
+    const greenBoxW = 46.2;
+    const greenBoxH = 23.0;
+    const greenBoxCx = greenBoxX + greenBoxW / 2;
+
+    doc.setFillColor(...palette.greenBoxFill);
+    doc.setDrawColor(...palette.greenBoxBorder);
+    doc.setLineWidth(0.35);
+    doc.rect(greenBoxX, greenBoxY, greenBoxW, greenBoxH, 'FD');
+
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.4);
+    doc.setTextColor(...palette.greenBoxText);
+    doc.text('End-of-Life', greenBoxCx, greenBoxY + 8.8, { align: 'center' });
+    doc.text('Vehicles Deserve', greenBoxCx, greenBoxY + 12.8, { align: 'center' });
+    doc.text('a Better Future.', greenBoxCx, greenBoxY + 16.8, { align: 'center' });
   }
-
-  // Handwritten Blue Signature
-  drawBlueSignatureStroke(doc, 11.6, authBaseY + 9.9, palette);
-
-  // Signature Rule & Label
-  doc.setDrawColor(...palette.primary);
-  doc.setLineWidth(0.32);
-  doc.line(contentX, authBaseY + 17.9, 54.7, authBaseY + 17.9);
-
-  doc.setFont('times', 'bold');
-  doc.setFontSize(8.8);
-  doc.setTextColor(...palette.primary);
-  doc.text('Authorised Signatory', contentX, authBaseY + 21.7);
-
-  // Middle: Vertical Divider + 3 Environmental Responsibility Badges
-  doc.setDrawColor(...palette.subtleBorder);
-  doc.setLineWidth(0.25);
-  doc.line(89.8, authBaseY + 3.6, 89.8, authBaseY + 20.0);
-  drawEcoBadges(doc, 95.0, 99.0, authBaseY + 6.1, palette);
-
-  // Right: Green Message Panel
-  const greenBoxX = 154.8;
-  const greenBoxY = authBaseY;
-  const greenBoxW = 46.2;
-  const greenBoxH = 23.0;
-  const greenBoxCx = greenBoxX + greenBoxW / 2;
-
-  doc.setFillColor(...palette.greenBoxFill);
-  doc.setDrawColor(...palette.greenBoxBorder);
-  doc.setLineWidth(0.35);
-  doc.rect(greenBoxX, greenBoxY, greenBoxW, greenBoxH, 'FD');
-
-  doc.setFont('times', 'bold');
-  doc.setFontSize(9.4);
-  doc.setTextColor(...palette.greenBoxText);
-  doc.text('End-of-Life', greenBoxCx, greenBoxY + 8.8, { align: 'center' });
-  doc.text('Vehicles Deserve', greenBoxCx, greenBoxY + 12.8, { align: 'center' });
-  doc.text('a Better Future.', greenBoxCx, greenBoxY + 16.8, { align: 'center' });
 
   // =========================================================================
   // 11. CANCELLED STAMP OVERLAY (ONLY IF STATUS IS CANCELLED)

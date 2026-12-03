@@ -10,12 +10,14 @@ import {
   COMPANY_PHONE_LINE,
   COMPANY_WEBSITE_LINE,
   SCRAP_ROUTE_HEADER_NAME,
+  SCRAP_ROUTE_UNIT_SUBTITLE,
   buildVerificationUrl,
   downloadCertificatePdf,
   formatDisplayDate,
   generateQrDataUrl,
   getCertificateBrand,
   type PdfBrandingOptions,
+  type PdfVerificationStatus,
 } from '../lib/pdfGenerator';
 
 interface CertificatePreviewModalProps {
@@ -35,15 +37,39 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const [copied, setCopied] = useState(false);
   const [unhideChassisEngine, setUnhideChassisEngine] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [confirmedVerificationStatus, setConfirmedVerificationStatus] = useState<
+    PdfVerificationStatus | undefined
+  >(undefined);
 
   useEffect(() => {
     if (!certificate) return;
     setUnhideChassisEngine(certificate.unhideChassisEngine === true);
+    setConfirmedVerificationStatus(undefined);
     let active = true;
     const url = buildVerificationUrl(certificate, pdfBranding?.customDomain);
     void generateQrDataUrl(url).then((dataUrl) => {
       if (active) setQrDataUrl(dataUrl);
     });
+
+    if (getCertificateBrand(certificate) === 'scrap_route') {
+      void api
+        .verifyPublicCertificate(certificate.certificateNumber, certificate.qrToken)
+        .then((result) => {
+          if (!active) return;
+          if (result.verified === true && result.integrityMatch === true) {
+            setConfirmedVerificationStatus({
+              confirmed: true,
+              statusLabel: result.status === 'ACTIVE' ? 'VERIFIED ACTIVE' : 'VERIFIED ONLINE',
+            });
+          } else {
+            setConfirmedVerificationStatus(undefined);
+          }
+        })
+        .catch(() => {
+          if (active) setConfirmedVerificationStatus(undefined);
+        });
+    }
+
     return () => {
       active = false;
     };
@@ -69,6 +95,10 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
       await downloadCertificatePdf(authoritativeRecord, {
         ...pdfBranding,
         unhideChassisEngine,
+        ...(getCertificateBrand(authoritativeRecord) === 'scrap_route' &&
+        confirmedVerificationStatus?.confirmed
+          ? { verificationStatus: confirmedVerificationStatus }
+          : {}),
       });
     } finally {
       setDownloadingPdf(false);
@@ -90,13 +120,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const brandHeaderName = isScrapRoute ? SCRAP_ROUTE_HEADER_NAME : COMPANY_HEADER_NAME;
   const brandProseName = isScrapRoute ? 'Scrap Route' : 'Parivahan Scrappers';
 
-  const borderTone = isScrapRoute ? 'border-[#142230]' : 'border-[#0D2847]';
-  const primaryTextTone = isScrapRoute ? 'text-[#142230]' : 'text-[#0D2847]';
-  const sectionBgTone = isScrapRoute
-    ? 'bg-[#E3F1EA] border-[#B3D4C6] text-[#065F46]'
-    : 'bg-[#DCE8F5] border-[#B4CBE5] text-[#143E6D]';
-  const tableBorderTone = isScrapRoute ? 'border-[#B3D4C6]' : 'border-[#B4CBE5]';
-  const termBadgeBg = isScrapRoute ? 'bg-[#142230]' : 'bg-[#0D2847]';
+  const borderTone = 'border-[#0D2847]';
+  const primaryTextTone = 'text-[#0D2847]';
+  const sectionBgTone = 'bg-[#DCE8F5] border-[#B4CBE5] text-[#143E6D]';
+  const tableBorderTone = 'border-[#B4CBE5]';
+  const termBadgeBg = 'bg-[#0D2847]';
 
   const displayChassis = formatChassisOrEngine(certificate.chassisNumber, unhideChassisEngine);
   const displayEngine = formatChassisOrEngine(certificate.engineNumber, unhideChassisEngine);
@@ -240,8 +268,16 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   <div className={`flex flex-col sm:flex-row sm:items-stretch justify-between gap-4 pb-3 border-b-2 ${borderTone}`}>
                     <div>
                       <h4 className={`font-serif font-bold text-2xl sm:text-[28px] leading-tight ${primaryTextTone} tracking-tight`}>
-                        {brandHeaderName}
+                        {COMPANY_HEADER_NAME}
                       </h4>
+                      {isScrapRoute && (
+                        <div className="mt-1 flex items-center gap-1.5 font-serif font-bold text-xs sm:text-[13px] text-[#006045]">
+                          <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#006045] text-white shrink-0">
+                            <Check className="w-2.5 h-2.5 stroke-[3]" />
+                          </span>
+                          <span>{SCRAP_ROUTE_UNIT_SUBTITLE}</span>
+                        </div>
+                      )}
                       <div className="mt-2.5 space-y-1 text-xs text-[#1D293D]">
                         <div className="flex items-center gap-2">
                           <span className={`inline-block w-3.5 text-center ${primaryTextTone}`}>📍</span>
@@ -302,13 +338,26 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   </div>
 
                   {/* Introductory Paragraph */}
-                  <p className="font-serif text-xs sm:text-[13px] leading-relaxed text-[#1D293D] mt-3.5 text-justify">
-                    This is to certify that the motor vehicle mentioned below has been received by{' '}
-                    <strong className={`font-bold ${primaryTextTone}`}>{brandHeaderName}</strong>{' '}
-                    for dismantling and environmentally sound recycling, in accordance with the
-                    provisions of the Vehicle Scrappage Policy and all applicable environmental
-                    regulations.
-                  </p>
+                  {isScrapRoute ? (
+                    <p className="font-serif text-xs sm:text-[13px] leading-relaxed text-[#1D293D] mt-3.5 text-justify">
+                      This certificate is issued by{' '}
+                      <strong className={`font-bold ${primaryTextTone}`}>
+                        {COMPANY_HEADER_NAME},
+                      </strong>{' '}
+                      a verified unit of{' '}
+                      <strong className={`font-bold ${primaryTextTone}`}>Scrap Route,</strong>{' '}
+                      confirming the receipt of the mentioned vehicle for responsible dismantling
+                      and environmentally sound recycling.
+                    </p>
+                  ) : (
+                    <p className="font-serif text-xs sm:text-[13px] leading-relaxed text-[#1D293D] mt-3.5 text-justify">
+                      This is to certify that the motor vehicle mentioned below has been received by{' '}
+                      <strong className={`font-bold ${primaryTextTone}`}>{brandHeaderName}</strong>{' '}
+                      for dismantling and environmentally sound recycling, in accordance with the
+                      provisions of the Vehicle Scrappage Policy and all applicable environmental
+                      regulations.
+                    </p>
+                  )}
 
                   {/* Section A: Owner Details */}
                   <div className="mt-3.5">
@@ -467,9 +516,13 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   <div className="mt-4 grid grid-cols-1 sm:grid-cols-[38%_36%_26%] gap-4 items-center">
                     <div>
                       <div className={`font-serif font-bold text-xs ${primaryTextTone}`}>
-                        {brandHeaderName}
+                        {COMPANY_HEADER_NAME}
                       </div>
-                      {!isScrapRoute && (
+                      {isScrapRoute ? (
+                        <div className="font-serif font-bold text-[10px] text-[#006045]">
+                          {SCRAP_ROUTE_UNIT_SUBTITLE}
+                        </div>
+                      ) : (
                         <div className="font-serif font-bold text-[10px] text-[#475569]">
                           {COMPANY_BOTTOM_SUBTITLE}
                         </div>
@@ -487,6 +540,14 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                       <div className={`border-t ${borderTone} w-44 pt-1 font-serif font-bold text-xs ${primaryTextTone}`}>
                         Authorised Signatory
                       </div>
+                      {isScrapRoute && (
+                        <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#006045]">
+                          <span className="inline-flex items-center justify-center w-3 h-3 rounded-full bg-[#006045] text-white shrink-0">
+                            <Check className="w-2 h-2 stroke-[3]" />
+                          </span>
+                          <span>Digitally Signed Certificate</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="sm:border-l border-[#CAD5E2] sm:pl-4 space-y-2 text-[11px] text-[#334155]">
@@ -517,8 +578,60 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     </div>
                   </div>
 
+                  {/* Bottom Digital Verification Section (Scrap Route ONLY) */}
+                  {isScrapRoute && (
+                    <div className="mt-4 border border-[#B4CBE5] border-l-[4px] border-l-[#006045] bg-[#F3F9F6] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 font-serif font-bold text-[11px] text-[#0D2847] tracking-wide">
+                            <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#006045] text-white shrink-0">
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
+                            </span>
+                            <span>DIGITALLY SIGNED &amp; ONLINE VERIFIABLE</span>
+                          </div>
+                          {confirmedVerificationStatus?.confirmed && (
+                            <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#006045]">
+                              STATUS: {confirmedVerificationStatus.statusLabel || 'VERIFIED ONLINE'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-serif text-[10.5px] text-[#334155] mt-1 leading-snug">
+                          This certificate can be independently verified online using its unique QR
+                          code and Certificate Number.
+                        </p>
+                        <div className="mt-1.5 pt-1.5 border-t border-[#CFDFD6] space-y-0.5 text-[10px]">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="font-semibold text-[#475569] shrink-0">
+                              Certificate Number:
+                            </span>
+                            <span className="font-bold text-[#0D2847]">
+                              {certificate.certificateNumber}
+                            </span>
+                          </div>
+                          <div className="flex items-baseline gap-1.5 min-w-0">
+                            <span className="font-semibold text-[#475569] shrink-0">
+                              Verification URL:
+                            </span>
+                            <span className="text-[#143E6D] truncate">{verifyUrl}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="border border-[#CAD5E2] rounded bg-white p-1 shrink-0">
+                        {qrDataUrl ? (
+                          <img
+                            src={qrDataUrl}
+                            alt={`Verification QR for ${certificate.certificateNumber}`}
+                            className="w-16 h-16 object-contain"
+                          />
+                        ) : (
+                          <div className="w-16 h-16 bg-slate-100" />
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Bottom Footer */}
-                  <div className="mt-6 pt-2 border-t border-[#9EA9B5] flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <div className="mt-5 pt-2 border-t border-[#9EA9B5] flex flex-wrap items-center justify-between gap-2 text-[10px]">
                     <div className="text-[#475569]">
                       Computer Generated Certificate • Digitally Verified
                     </div>

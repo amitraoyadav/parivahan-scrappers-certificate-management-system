@@ -2446,16 +2446,50 @@ async function runTwoBrandScrapRouteAndRememberMeTests(): Promise<void> {
     const psCert = ((await psCreateRes.json()) as { certificate: Record<string, unknown> }).certificate;
     assert.equal(psCert.brand, 'parivahan');
 
+    const extractPdfTjText = (stream: string): string => {
+      const parts: string[] = [];
+      const re = /\(([^)\\]*(?:\\.[^)\\]*)*)\)\s*Tj/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(stream)) !== null) {
+        parts.push(m[1].replace(/\\([()\\])/g, '$1'));
+      }
+      return parts.join(' ').replace(/\s+/g, ' ');
+    };
+
     const psPdf = await buildCertificatePdfDoc(psCert as never, {
       customDomain: 'https://verify.example.test',
     });
     assert.equal(psPdf.doc.getNumberOfPages(), 1);
+    assert.equal(Math.round(psPdf.doc.internal.pageSize.getWidth()), 210);
+    assert.equal(Math.round(psPdf.doc.internal.pageSize.getHeight()), 297);
     const psStream = extractPdfPageText(psPdf.doc as unknown as { internal: { pages: string[][] } });
-    assert.ok(psStream.includes('PARIVAHAN SCRAPPERS'), 'Parivahan PDF must show PARIVAHAN SCRAPPERS');
-    assert.ok(psStream.includes('A UNIT OF SCRAP ROUTE'), 'Parivahan PDF bottom must show A UNIT OF SCRAP ROUTE');
+    const psPlainText = extractPdfTjText(psStream);
+    assert.ok(psPlainText.includes('PARIVAHAN SCRAPPERS'), 'Parivahan PDF must show PARIVAHAN SCRAPPERS');
+    assert.ok(psPlainText.includes('A UNIT OF SCRAP ROUTE'), 'Parivahan PDF bottom must show A UNIT OF SCRAP ROUTE');
     assert.ok(
-      psStream.includes('https://parivahanscrappers.netlify.app/'),
+      psPlainText.includes('https://parivahanscrappers.netlify.app/'),
       'Parivahan PDF must show https://parivahanscrappers.netlify.app/'
+    );
+    assert.ok(
+      psPlainText.includes(
+        'This is to certify that the motor vehicle mentioned below has been received by PARIVAHAN SCRAPPERS for dismantling and environmentally sound recycling'
+      ),
+      'Parivahan PDF must preserve original intro wording'
+    );
+    assert.equal(
+      psStream.includes('A Unit of Scrap Route (Verified)'),
+      false,
+      'Parivahan PDF must NOT include Scrap Route verified subtitle'
+    );
+    assert.equal(
+      psStream.includes('DIGITALLY SIGNED & ONLINE VERIFIABLE'),
+      false,
+      'Parivahan PDF must NOT include Scrap Route bottom digital verification block'
+    );
+    assert.equal(
+      psStream.includes('Digitally Signed Certificate'),
+      false,
+      'Parivahan PDF must NOT include Scrap Route digitally signed signature line'
     );
     assert.equal(
       psStream.toLowerCase().includes('scrapping yard'),
@@ -2587,40 +2621,107 @@ async function runTwoBrandScrapRouteAndRememberMeTests(): Promise<void> {
     assert.equal(srCert.certificateNumber, srNext.certificateNumber);
     assert.equal(srCert.scrappingRegNumber, srNext.scrappingRegNumber);
 
-    // 7. Scrap Route PDF must show SCRAP ROUTE ONLY and ZERO Parivahan Scrappers / ZERO website
+    // 7. Scrap Route PDF must render the updated Scrap Route Verified Unit template cleanly on 1 A4 page
+    const beforeCertSnapshot = await store.getCertificateById(String(srCert.id));
     const srPdf = await buildCertificatePdfDoc(srCert as never, {
       customDomain: 'https://verify.example.test',
     });
     assert.equal(srPdf.doc.getNumberOfPages(), 1);
+    assert.equal(Math.round(srPdf.doc.internal.pageSize.getWidth()), 210);
+    assert.equal(Math.round(srPdf.doc.internal.pageSize.getHeight()), 297);
     const srStream = extractPdfPageText(srPdf.doc as unknown as { internal: { pages: string[][] } });
-    assert.ok(srStream.includes('SCRAP ROUTE'), 'Scrap Route PDF must include SCRAP ROUTE');
-    assert.ok(srStream.includes(String(srCert.certificateNumber)), 'Scrap Route PDF must include SR certificate number');
-    assert.ok(srStream.includes(String(srCert.scrappingRegNumber)), 'Scrap Route PDF must include SR-REG number');
-    assert.equal(
-      srStream.toLowerCase().includes('parivahan'),
-      false,
-      'Scrap Route PDF must NEVER contain Parivahan anywhere'
+    const srPlainText = extractPdfTjText(srStream);
+    assert.ok(srPlainText.includes('PARIVAHAN SCRAPPERS'), 'Scrap Route PDF must include PARIVAHAN SCRAPPERS');
+    const verifiedUnitMatches = srPlainText.match(/A Unit of Scrap Route \(Verified\)/g) || [];
+    assert.ok(
+      verifiedUnitMatches.length >= 2,
+      'Scrap Route PDF must display "A Unit of Scrap Route (Verified)" in both Top Header and Bottom Signature section'
+    );
+    assert.ok(
+      srPlainText.includes(
+        'This certificate is issued by PARIVAHAN SCRAPPERS, a verified unit of Scrap Route, confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.'
+      ),
+      'Scrap Route PDF must display the exact updated issuer description'
+    );
+    assert.ok(
+      srPlainText.includes('Digitally Signed Certificate'),
+      'Scrap Route PDF bottom signature section must include Digitally Signed Certificate'
+    );
+    assert.ok(
+      srPlainText.includes('DIGITALLY SIGNED & ONLINE VERIFIABLE'),
+      'Scrap Route PDF must include Bottom Digital Verification heading'
+    );
+    assert.ok(
+      srPlainText.includes(
+        'This certificate can be independently verified online using its unique QR code and Certificate Number.'
+      ),
+      'Scrap Route PDF must include Bottom Digital Verification description'
+    );
+    assert.ok(srPlainText.includes(String(srCert.certificateNumber)), 'Scrap Route PDF must include SR certificate number');
+    assert.ok(srPlainText.includes(String(srCert.scrappingRegNumber)), 'Scrap Route PDF must include SR-REG number');
+    assert.ok(
+      srPlainText.includes('https://verify.example.test/verify?'),
+      'Scrap Route PDF must include the real certificate verification URL'
     );
     assert.equal(
-      srStream.toLowerCase().includes('a unit of'),
+      srPlainText.includes('STATUS:'),
       false,
-      'Scrap Route PDF must NEVER contain "A Unit Of"'
+      'Scrap Route PDF must NEVER fabricate a verification status when not confirmed by /api/verify'
     );
     assert.equal(
-      srStream.toLowerCase().includes('scrapping yard'),
+      srPlainText.toLowerCase().includes('scrapping yard'),
       false,
       'Scrap Route PDF must NEVER contain "Scrapping Yard"'
     );
     assert.equal(
-      srStream.toLowerCase().includes('netlify.app'),
+      srPlainText.toLowerCase().includes('netlify.app'),
       false,
-      'Scrap Route PDF must NEVER display any website URL'
+      'Scrap Route PDF must NEVER display the Parivahan Netlify website'
     );
-    assert.equal(
-      srStream.includes('https://'),
-      false,
-      'Scrap Route PDF must NEVER print an https:// website in the PDF text'
-    );
+
+    // Test Scrap Route PDF across ALL Owner row combinations (1 row, 2 rows, 3 rows w/ long address + ID, and CANCELLED)
+    for (const variant of [
+      { ...srCert, ownerAddress: '', idProofType: '', idProofNumber: '' },
+      {
+        ...srCert,
+        ownerAddress:
+          'Plot No. 48, Industrial Phase-II, Sector 21, Near Expressway, Gurugram, Haryana 122016',
+        idProofType: '',
+        idProofNumber: '',
+      },
+      {
+        ...srCert,
+        ownerAddress:
+          'Plot No. 48, Industrial Phase-II, Sector 21, Near Expressway, Gurugram, Haryana 122016',
+        idProofType: 'Aadhaar',
+        idProofNumber: 'XXXX-XXXX-4321',
+      },
+      {
+        ...srCert,
+        ownerAddress: 'Sector 21, Gurugram, Haryana',
+        idProofType: 'PAN',
+        idProofNumber: 'ABCDE1234F',
+        status: 'CANCELLED',
+      },
+    ]) {
+      const variantPdf = await buildCertificatePdfDoc(variant as never, {
+        customDomain: 'https://verify.example.test',
+        verificationStatus: { confirmed: false, statusLabel: 'MUST NOT SHOW' },
+      });
+      assert.equal(
+        variantPdf.doc.getNumberOfPages(),
+        1,
+        'Every Scrap Route PDF variant must fit strictly on 1 A4 page'
+      );
+      const variantText = extractPdfPageText(
+        variantPdf.doc as unknown as { internal: { pages: string[][] } }
+      );
+      assert.equal(
+        variantText.includes('MUST NOT SHOW'),
+        false,
+        'Unconfirmed verificationStatus must never appear in Scrap Route PDF'
+      );
+    }
 
     // 8. Public QR Verification for BOTH brands returns verified: true, integrityMatch: true, and accurate brand
     const verifyPs = await fetch(
@@ -2644,6 +2745,31 @@ async function runTwoBrandScrapRouteAndRememberMeTests(): Promise<void> {
     assert.equal(verifySrJson.tokenMatch, true);
     assert.equal(verifySrJson.brand, 'scrap_route');
     assert.equal(verifySrJson.brandDisplayName, 'SCRAP ROUTE');
+
+    // Confirm Scrap Route PDF renders verification status ONLY when confirmed by /api/verify
+    const srConfirmedPdf = await buildCertificatePdfDoc(srCert as never, {
+      customDomain: 'https://verify.example.test',
+      verificationStatus: {
+        confirmed: verifySrJson.verified === true && verifySrJson.integrityMatch === true,
+        statusLabel: 'VERIFIED ACTIVE',
+      },
+    });
+    assert.equal(srConfirmedPdf.doc.getNumberOfPages(), 1);
+    const srConfirmedText = extractPdfPageText(
+      srConfirmedPdf.doc as unknown as { internal: { pages: string[][] } }
+    );
+    assert.ok(
+      srConfirmedText.includes('STATUS: VERIFIED ACTIVE'),
+      'Scrap Route PDF should display confirmed verification status when supplied from /api/verify'
+    );
+
+    // Confirm existing certificate record in store remained 100% untouched by PDF generation
+    const afterCertSnapshot = await store.getCertificateById(String(srCert.id));
+    assert.deepEqual(
+      afterCertSnapshot,
+      beforeCertSnapshot,
+      'PDF generation must never modify existing certificate records'
+    );
 
     // 9. Brand immutability on Maker Edit AND Admin Edit (HTTP 403 if brand switch attempted)
     const makerBrandSwitch = await fetch(`${origin}/api/certificates/${srCert.id}`, {
