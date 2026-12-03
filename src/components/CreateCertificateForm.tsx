@@ -87,7 +87,7 @@ function createIdempotencyKey(): string {
   return `cert_req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
+export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = React.memo(({
   onCertificateCreated,
   onPreviewCertificate,
   onSessionExpired,
@@ -514,7 +514,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
   const lastIssuedBrand = lastIssued ? getCertificateBrand(lastIssued.certificate) : 'parivahan';
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8">
+    <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-8 w-full min-w-0">
       {/* Two-Brand Certificate Type Selector */}
       <div className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
@@ -533,21 +533,21 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
             </button>
           )}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
           <button
             type="button"
             onClick={() => handleSelectBrand('parivahan')}
-            className={`text-left p-4 rounded-xl border-2 transition-all cursor-pointer ${
+            className={`text-left p-3.5 sm:p-4 rounded-xl border-2 transition-all cursor-pointer min-w-0 ${
               !isScrapRoute
                 ? 'border-[#0B1F3A] bg-slate-50/80 shadow-xs'
                 : 'border-slate-200 bg-white hover:border-slate-300'
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-display font-bold text-sm text-[#0B1F3A]">
                 Parivahan Scrappers Certificate
               </span>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 text-[#0B1F3A] border border-blue-200">
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 text-[#0B1F3A] border border-blue-200 shrink-0">
                 Default
               </span>
             </div>
@@ -559,23 +559,23 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           <button
             type="button"
             onClick={() => handleSelectBrand('scrap_route')}
-            className={`text-left p-4 rounded-xl border-2 transition-all cursor-pointer ${
+            className={`text-left p-3.5 sm:p-4 rounded-xl border-2 transition-all cursor-pointer min-w-0 ${
               isScrapRoute
                 ? 'border-[#065F46] bg-emerald-50/60 shadow-xs'
                 : 'border-slate-200 bg-white hover:border-slate-300'
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-display font-bold text-sm text-[#065F46]">
                 Scrap Route Certificate
               </span>
               {scrapRouteAuthorized ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-200 shrink-0">
                   <ShieldCheck className="w-3 h-3" />
                   Unlocked
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 shrink-0">
                   <Lock className="w-3 h-3" />
                   PIN Protected
                 </span>
@@ -589,14 +589,14 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-200">
-        <div>
-          <h2 className="font-display text-xl font-bold text-[#0B1F3A]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-200 min-w-0">
+        <div className="min-w-0">
+          <h2 className="font-display text-lg sm:text-xl font-bold text-[#0B1F3A] wrap-safe">
             {isScrapRoute
               ? 'Make New Scrap Route Certificate'
               : 'Make New Parivahan Scrappers Certificate'}
           </h2>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
             {isScrapRoute
               ? 'Separate Scrap Route numbering pool and standalone Scrap Route PDF template.'
               : 'Numbers are generated cryptographically and reserved atomically upon issuance.'}
@@ -605,12 +605,12 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
 
         {/* Cryptographic Candidate Preview + Non-Consuming Refresh */}
         {!isScrapRouteLocked && (
-          <div className="flex items-center gap-3 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
-            <div className="text-xs">
+          <div className="flex items-center justify-between sm:justify-start gap-3 bg-slate-50 border border-slate-200 rounded-lg px-3.5 sm:px-4 py-2.5 w-full sm:w-auto min-w-0">
+            <div className="text-xs min-w-0">
               <div className="text-slate-500">
                 {isScrapRoute ? 'Next Scrap Route Numbers' : 'Next Available Numbers'}
               </div>
-              <div className="font-mono font-semibold text-[#0B1F3A] mt-0.5 tabular-nums">
+              <div className="font-mono font-semibold text-[#0B1F3A] mt-0.5 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 wrap-safe">
                 {loadingCandidates && !candidates ? (
                   <span>Generating...</span>
                 ) : candidateError && !candidates ? (
@@ -618,7 +618,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 ) : candidates ? (
                   <>
                     <span>{candidates.certificateNumber}</span>
-                    <span className="mx-2 text-slate-300">/</span>
+                    <span className="text-slate-300 hidden xs:inline">/</span>
                     <span className="text-[#059669]">{candidates.scrappingRegNumber}</span>
                   </>
                 ) : (
@@ -626,7 +626,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 )}
               </div>
               {candidateError && candidates && (
-                <p className="text-[11px] font-sans text-red-700 mt-0.5">{candidateError}</p>
+                <p className="text-[11px] font-sans text-red-700 mt-0.5 wrap-safe">{candidateError}</p>
               )}
             </div>
             {candidateError ? (
@@ -634,7 +634,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 type="button"
                 onClick={() => void loadCandidates(form.issueDate, selectedBrand)}
                 disabled={loadingCandidates || submitting}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 bg-white hover:bg-red-50 text-xs font-semibold text-red-700 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 bg-white hover:bg-red-50 text-xs font-semibold text-red-700 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCandidates ? 'animate-spin' : ''}`} />
                 Retry
@@ -645,7 +645,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                 onClick={() => void loadCandidates(form.issueDate, selectedBrand)}
                 disabled={loadingCandidates || submitting}
                 title="Generate new available random candidates without consuming them"
-                className="p-2 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
+                className="p-2 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 transition-colors disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${loadingCandidates ? 'animate-spin' : ''}`} />
               </button>
@@ -677,16 +677,16 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
 
       {/* Confirmed Issuance Banner with Automatic PDF Status & Fallbacks */}
       {lastIssued && (
-        <div className="mt-6 p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
+        <div className="mt-6 p-3.5 sm:p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+          <div className="flex items-start gap-3 min-w-0">
             <CheckCircle2 className="w-5 h-5 text-[#059669] shrink-0 mt-0.5" />
-            <div className="text-sm">
+            <div className="text-sm min-w-0 wrap-safe">
               <p className="font-semibold text-emerald-950">
                 {lastIssued.pdfFailed
                   ? 'Certificate Saved — Click Download PDF to Retry PDF Export'
                   : `${lastIssuedBrand === 'scrap_route' ? 'Scrap Route' : 'Parivahan Scrappers'} Certificate Issued & PDF Generated (${lastIssued.pdfFileName ?? 'Official PDF'})`}
               </p>
-              <p className="text-emerald-900 mt-0.5 font-mono text-xs tabular-nums">
+              <p className="text-emerald-900 mt-0.5 font-mono text-xs tabular-nums wrap-safe">
                 {lastIssued.certificate.certificateNumber} · {lastIssued.certificate.scrappingRegNumber} ·{' '}
                 {lastIssued.certificate.ownerName} ({lastIssued.certificate.vehicleRegNumber}) · Committed in{' '}
                 {lastIssued.persistenceMs}ms
@@ -761,13 +761,13 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
       )}
 
       {isScrapRouteLocked ? (
-        <div className="mt-6 max-w-lg mx-auto rounded-xl border border-emerald-200 bg-emerald-50/40 p-6">
-          <div className="flex items-start gap-3">
+        <div className="mt-6 max-w-lg mx-auto rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 sm:p-6 min-w-0">
+          <div className="flex items-start gap-3 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-[#065F46] text-white flex items-center justify-center shrink-0">
               <KeyRound className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="font-display font-bold text-base text-[#0B1F3A]">
+            <div className="min-w-0">
+              <h3 className="font-display font-bold text-base text-[#0B1F3A] wrap-safe">
                 Scrap Route Private PIN Required
               </h3>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
@@ -779,7 +779,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           </div>
 
           {(scrapRoutePinStatus === 'missing' || (!scrapRoutePinStatus && !scrapRoutePinConfigured)) && (
-            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed wrap-safe">
               <strong>Server Environment Variable Missing:</strong>{' '}
               <code className="font-mono">SCRAP_ROUTE_PIN</code> is not configured on this deployment.
               Add <code className="font-mono">SCRAP_ROUTE_PIN</code> in{' '}
@@ -789,7 +789,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           )}
 
           {scrapRoutePinStatus === 'invalid_format' && (
-            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+            <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed wrap-safe">
               <strong>Server Configuration Format Error:</strong>{' '}
               <code className="font-mono">SCRAP_ROUTE_PIN</code> is set to an invalid hash format.
               Update it in Vercel Environment Variables (Production) to a plain PIN or valid salted{' '}
@@ -800,7 +800,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
           {pinError && (
             <div
               role="alert"
-              className={`mt-4 p-3 rounded-lg border text-xs flex items-start gap-2 ${
+              className={`mt-4 p-3 rounded-lg border text-xs flex items-start gap-2 wrap-safe ${
                 pinErrorCode === 'SCRAP_ROUTE_PIN_UNCONFIGURED' ||
                 pinErrorCode === 'SCRAP_ROUTE_PIN_INVALID_CONFIG'
                   ? 'bg-amber-50 border-amber-300 text-amber-900'
@@ -815,7 +815,7 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                     : 'text-red-600'
                 }`}
               />
-              <div>
+              <div className="min-w-0">
                 <div className="font-semibold mb-0.5">
                   {pinErrorCode === 'SCRAP_ROUTE_PIN_UNCONFIGURED'
                     ? 'Missing Server Configuration (HTTP 503)'
@@ -852,20 +852,20 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => handleSelectBrand('parivahan')}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                className="w-full sm:w-auto px-3.5 py-2.5 sm:py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Back to Parivahan Scrappers
               </button>
               <button
                 type="submit"
                 disabled={verifyingPin || !pinInput.trim()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#065F46] hover:bg-[#064E3B] text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 rounded-lg bg-[#065F46] hover:bg-[#064E3B] text-white text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
               >
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4 shrink-0" />
                 {verifyingPin ? 'Verifying PIN...' : 'Unlock Scrap Route Mode'}
               </button>
             </div>
@@ -1309,26 +1309,26 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
         )}
 
         {/* Form Actions */}
-        <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <p className="text-xs text-slate-500">
+        <div className="pt-6 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+          <p className="text-xs text-slate-500 leading-relaxed min-w-0">
             Issuance computes a canonical SHA-256 digest, verifies registration uniqueness
             atomically, confirms Firestore read-back, and prevents duplicate commits via
             idempotency protection.
           </p>
-          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end shrink-0">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto sm:justify-end shrink-0">
             <button
               type="button"
               onClick={handleResetForm}
               disabled={submitting}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs sm:text-sm transition-colors disabled:opacity-50 sm:whitespace-nowrap cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               Clear Form
             </button>
             <button
               type="submit"
               disabled={submitting || (Boolean(duplicateMatch) && !showOverridePanel)}
-              className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-lg text-white font-semibold text-sm transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-lg text-white font-semibold text-sm transition-colors disabled:opacity-50 sm:whitespace-nowrap shrink-0 cursor-pointer ${
                 duplicateMatch && showOverridePanel
                   ? 'bg-amber-700 hover:bg-amber-800'
                   : isScrapRoute
@@ -1336,14 +1336,16 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
                     : 'bg-[#059669] hover:bg-[#047857]'
               }`}
             >
-              <FilePlus2 className="w-4 h-4" />
-              {submitting
-                ? 'Committing & Verifying...'
-                : duplicateMatch && showOverridePanel
-                  ? 'Issue via Owner Exception'
-                  : isScrapRoute
-                    ? 'Issue Scrap Route Certificate'
-                    : 'Issue Parivahan Certificate'}
+              <FilePlus2 className="w-4 h-4 shrink-0" />
+              <span>
+                {submitting
+                  ? 'Committing & Verifying...'
+                  : duplicateMatch && showOverridePanel
+                    ? 'Issue via Owner Exception'
+                    : isScrapRoute
+                      ? 'Issue Scrap Route Certificate'
+                      : 'Issue Parivahan Certificate'}
+              </span>
             </button>
           </div>
         </div>
@@ -1351,4 +1353,6 @@ export const CreateCertificateForm: React.FC<CreateCertificateFormProps> = ({
       )}
     </div>
   );
-};
+});
+
+CreateCertificateForm.displayName = 'CreateCertificateForm';

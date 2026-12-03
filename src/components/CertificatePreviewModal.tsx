@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Check, Copy, Download, ExternalLink, Eye, EyeOff, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, Eye, EyeOff, Maximize2, Minimize2, X } from 'lucide-react';
 import type { CertificateRecord } from '../shared/types';
 import { api } from '../lib/api';
 import { formatChassisOrEngine } from '../shared/vehicleData';
@@ -40,6 +40,40 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
   const [confirmedVerificationStatus, setConfirmedVerificationStatus] = useState<
     PdfVerificationStatus | undefined
   >(undefined);
+  const [fitToScreen, setFitToScreen] = useState(true);
+  const [containerWidth, setContainerWidth] = useState<number>(820);
+  const [sheetNaturalHeight, setSheetNaturalHeight] = useState<number>(0);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const a4SheetRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!certificate) return;
+    const containerEl = previewContainerRef.current;
+    const sheetEl = a4SheetRef.current;
+    if (!containerEl) return;
+
+    const measure = () => {
+      const style = window.getComputedStyle(containerEl);
+      const padX =
+        (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const avail = Math.max(240, Math.floor(containerEl.clientWidth - padX));
+      setContainerWidth(avail);
+      if (sheetEl) {
+        setSheetNaturalHeight(sheetEl.offsetHeight);
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(containerEl);
+    if (sheetEl) ro.observe(sheetEl);
+    return () => ro.disconnect();
+  }, [certificate, qrDataUrl, unhideChassisEngine, confirmedVerificationStatus]);
 
   useEffect(() => {
     if (!certificate) return;
@@ -265,13 +299,13 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 
                 <div className="relative z-10">
                   {/* Top Header */}
-                  <div className={`flex flex-col sm:flex-row sm:items-stretch justify-between gap-4 pb-3 border-b-2 ${borderTone}`}>
+                  <div className={`flex flex-row items-stretch justify-between gap-4 pb-3 border-b-2 ${borderTone}`}>
                     <div>
-                      <h4 className={`font-serif font-bold text-2xl sm:text-[28px] leading-tight ${primaryTextTone} tracking-tight`}>
+                      <h4 className={`font-serif font-bold text-[28px] leading-tight ${primaryTextTone} tracking-tight`}>
                         {COMPANY_HEADER_NAME}
                       </h4>
                       {isScrapRoute && (
-                        <div className="mt-1 flex items-center gap-1.5 font-serif font-bold text-xs sm:text-[13px] text-[#006045]">
+                        <div className="mt-1 flex items-center gap-1.5 font-serif font-bold text-[13px] text-[#006045]">
                           <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#006045] text-white shrink-0">
                             <Check className="w-2.5 h-2.5 stroke-[3]" />
                           </span>
@@ -296,7 +330,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                       </div>
                     </div>
 
-                    <div className={`sm:border-l ${borderTone} sm:pl-5 flex items-center gap-3 shrink-0 self-center`}>
+                    <div className={`border-l ${borderTone} pl-5 flex items-center gap-3 shrink-0 self-center`}>
                       <svg viewBox="0 0 36 56" className="w-7 h-11 shrink-0" aria-hidden="true">
                         <path
                           d="M18 3 C29 14, 32 34, 18 49 C4 34, 7 14, 18 3 Z"
@@ -399,9 +433,9 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     <div className={`${sectionBgTone} border px-3 py-1 font-serif font-bold text-xs`}>
                       B. VEHICLE DETAILS
                     </div>
-                    <div className={`mt-1 border ${tableBorderTone} grid grid-cols-1 sm:grid-cols-[76%_24%]`}>
+                    <div className={`mt-1 border ${tableBorderTone} grid grid-cols-[76%_24%]`}>
                       {/* Left Vehicle Info Table */}
-                      <div className="sm:border-r border-[#B4CBE5] text-xs">
+                      <div className="border-r border-[#B4CBE5] text-xs">
                         <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Registration No. for Scrapping
@@ -513,7 +547,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   </div>
 
                   {/* Signatory, Eco Badges & Green Message Panel */}
-                  <div className="mt-4 grid grid-cols-1 sm:grid-cols-[38%_36%_26%] gap-4 items-center">
+                  <div className="mt-4 grid grid-cols-[38%_36%_26%] gap-4 items-center">
                     <div>
                       <div className={`font-serif font-bold text-xs ${primaryTextTone}`}>
                         {COMPANY_HEADER_NAME}
@@ -550,7 +584,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                       )}
                     </div>
 
-                    <div className="sm:border-l border-[#CAD5E2] sm:pl-4 space-y-2 text-[11px] text-[#334155]">
+                    <div className="border-l border-[#CAD5E2] pl-4 space-y-2 text-[11px] text-[#334155]">
                       <div className="flex items-center gap-2">
                         <span className="w-5 h-5 rounded-full border border-[#006045] inline-flex items-center justify-center text-[#007A55] text-[10px] shrink-0">
                           🍃
@@ -631,7 +665,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   )}
 
                   {/* Bottom Footer */}
-                  <div className="mt-5 pt-2 border-t border-[#9EA9B5] flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <div className="mt-5 pt-2 border-t border-[#9EA9B5] flex items-center justify-between gap-2 text-[10px]">
                     <div className="text-[#475569]">
                       Computer Generated Certificate • Digitally Verified
                     </div>
@@ -640,10 +674,11 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                 </div>
               </div>
             </div>
+            </div>
           </div>
 
           {certificate.versionHistory && certificate.versionHistory.length > 0 && (
-            <div className="mt-4 max-w-[780px] mx-auto p-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-600">
+            <div className="mt-4 max-w-[780px] mx-auto p-3 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 wrap-safe">
               <span className="font-semibold text-[#0D2847]">Version History Preserved: </span>
               <span>
                 {certificate.versionHistory.length} prior revision(s) archived with original

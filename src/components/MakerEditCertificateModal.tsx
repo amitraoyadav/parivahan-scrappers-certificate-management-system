@@ -113,39 +113,40 @@ export const MakerEditCertificateModal: React.FC<MakerEditCertificateModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Edit Certificate"
     >
-      <div className="bg-white rounded-xl border border-slate-200 w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 sticky top-0 z-10">
-          <div>
-            <h3 className="font-display font-bold text-base text-[#0B1F3A]">
+      <div className="bg-white rounded-xl border border-slate-200 w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-xl min-w-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50 sticky top-0 z-10 min-w-0">
+          <div className="min-w-0">
+            <h3 className="font-display font-bold text-sm sm:text-base text-[#0B1F3A]">
               Edit Certificate Details
             </h3>
-            <p className="text-xs font-mono text-slate-500 mt-0.5 tabular-nums">
+            <p className="text-[11px] sm:text-xs font-mono text-slate-500 mt-0.5 tabular-nums wrap-safe">
               {certificate.certificateNumber} · {certificate.scrappingRegNumber} (Number Preserved)
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+            aria-label="Close edit modal"
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-5 min-w-0">
           {error && (
-            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2">
+            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2 wrap-safe">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{error}</span>
+              <span className="min-w-0">{error}</span>
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Issue Date <span className="text-red-600">*</span>
@@ -390,25 +391,25 @@ export const MakerEditCertificateModal: React.FC<MakerEditCertificateModalProps>
             </div>
           </div>
 
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-500 wrap-safe">
             Saving preserves certificate number <span className="font-mono font-semibold">{certificate.certificateNumber}</span>,
             archives version {certificate.version} in audit history, updates the SHA-256 hash, and refreshes the PDF &amp; QR code.
           </p>
 
-          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-200">
+          <div className="pt-3 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 border-t border-slate-200">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 cursor-pointer"
+              className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 sm:py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Save className="w-4 h-4" />
+              <Save className="w-4 h-4 shrink-0" />
               {saving ? 'Saving...' : 'Save Changes & Refresh PDF'}
             </button>
           </div>

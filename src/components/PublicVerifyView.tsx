@@ -113,72 +113,73 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
     : "Parivahan Scrappers'";
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 flex flex-col">
       {/* Top Bar */}
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-4">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-4 sm:gap-8">
-          <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+      <header className="bg-white border-b border-slate-200 px-3.5 sm:px-6 py-3 sm:py-4 w-full">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 sm:gap-8 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div
-              className={`w-9 h-9 rounded-lg text-white flex items-center justify-center font-display font-bold text-sm ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg text-white flex items-center justify-center font-display font-bold text-xs sm:text-sm shrink-0 ${
                 isScrapRouteResult ? 'bg-[#065F46]' : 'bg-[#0B1F3A]'
               }`}
             >
               {isScrapRouteResult ? 'SR' : 'PS'}
             </div>
-            <span className="font-display font-bold text-base sm:text-lg text-[#0B1F3A]">
+            <span className="font-display font-bold text-base sm:text-lg text-[#0B1F3A] truncate">
               {isScrapRouteResult ? 'SCRAP ROUTE' : 'Parivahan Scrappers'}
             </span>
           </div>
 
-          <span className="hidden md:inline text-sm text-slate-600 whitespace-nowrap">
+          <span className="hidden md:inline text-sm text-slate-600 whitespace-nowrap shrink-0">
             Public Certificate Verification Portal
           </span>
 
           <button
             type="button"
             onClick={onBackToPortal}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold text-[#0B1F3A] border border-slate-300 bg-white hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold text-[#0B1F3A] border border-slate-300 bg-white hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4" />
-            Portal Sign In
+            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <span className="sm:hidden">Sign In</span>
+            <span className="hidden sm:inline">Portal Sign In</span>
           </button>
         </div>
       </header>
 
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+      <main className="flex-1 max-w-4xl w-full min-w-0 mx-auto px-3 sm:px-6 py-5 sm:py-10 space-y-5 sm:space-y-6">
         {/* Search Lookup Card */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs">
-          <div className="flex items-start gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+        <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-8 shadow-xs min-w-0">
+          <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
               <QrCode className="w-5 h-5 text-[#059669]" />
             </div>
-            <div>
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#0B1F3A] tracking-tight">
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-2xl font-bold text-[#0B1F3A] tracking-tight wrap-safe">
                 Public Certificate Verification
               </h1>
-              <p className="text-sm text-slate-600 mt-1 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
                 Verify authenticity and SHA-256 cryptographic integrity of any issued vehicle
                 scrapping certificate without signing in.
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-6 flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <form onSubmit={handleSubmit} className="mt-5 sm:mt-6 flex flex-col sm:flex-row gap-3">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 required
                 value={certInput}
                 onChange={(e) => setCertInput(e.target.value.toUpperCase())}
-                placeholder="Enter Certificate Number (e.g. PS/26/R4829103 or SR/26/R4829103)"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#059669] focus:border-[#059669]"
+                placeholder="Enter Certificate No. (e.g. PS/26/R4829103)"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#059669] focus:border-[#059669]"
               />
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="px-6 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#132f57] text-white font-semibold text-sm transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-[#0B1F3A] hover:bg-[#132f57] text-white font-semibold text-sm transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {loading ? 'Verifying...' : 'Verify Certificate'}
             </button>
@@ -204,27 +205,27 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 aria-label="Verification Temporarily Unavailable"
                 className="bg-white border border-amber-300 rounded-2xl shadow-sm overflow-hidden"
               >
-                <div className="bg-gradient-to-b from-amber-50 via-amber-50/50 to-white px-6 sm:px-10 py-9 text-center border-b border-amber-200">
-                  <div className="mx-auto w-20 h-20 rounded-full bg-amber-500 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
-                    <AlertTriangle className="w-10 h-10 text-white" />
+                <div className="bg-gradient-to-b from-amber-50 via-amber-50/50 to-white px-4 sm:px-10 py-7 sm:py-9 text-center border-b border-amber-200">
+                  <div className="mx-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-amber-500 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
+                    <AlertTriangle className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
                   </div>
 
-                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold tracking-wider uppercase">
-                    <span>DATABASE CONNECTION UNAVAILABLE</span>
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] sm:text-xs font-bold tracking-wider uppercase max-w-full">
+                    <span className="wrap-safe">DATABASE CONNECTION UNAVAILABLE</span>
                   </div>
 
-                  <h2 className="mt-3.5 font-serif text-2xl sm:text-3xl font-bold text-amber-950 tracking-tight">
+                  <h2 className="mt-3.5 font-serif text-xl sm:text-3xl font-bold text-amber-950 tracking-tight wrap-safe">
                     VERIFICATION TEMPORARILY UNAVAILABLE
                   </h2>
 
-                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed">
+                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed wrap-safe">
                     {result.message}
                   </p>
 
                   {result.certificateNumber && (
-                    <div className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                    <div className="mt-5 inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Requested Number</span>
-                      <span className="font-mono font-bold text-amber-950">
+                      <span className="font-mono font-bold text-amber-950 break-all">
                         {result.certificateNumber}
                       </span>
                     </div>
@@ -252,20 +253,20 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 className="bg-white border border-emerald-200/90 rounded-2xl shadow-sm overflow-hidden"
               >
                 {/* Hero Green-and-White Verification Header */}
-                <div className="bg-gradient-to-b from-[#EBFDF3] via-[#F4FEF8] to-white px-6 sm:px-10 pt-9 pb-8 text-center border-b border-emerald-100">
+                <div className="bg-gradient-to-b from-[#EBFDF3] via-[#F4FEF8] to-white px-4 sm:px-10 pt-7 sm:pt-9 pb-7 sm:pb-8 text-center border-b border-emerald-100">
                   {/* Large Prominent Green Circular Tick */}
-                  <div className="mx-auto w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-[#009A5E] ring-8 ring-emerald-100 shadow-md flex items-center justify-center">
-                    <Check className="w-11 h-11 sm:w-12 sm:h-12 text-white" strokeWidth={3} />
+                  <div className="mx-auto w-16 h-16 sm:w-24 sm:h-24 rounded-full bg-[#009A5E] ring-8 ring-emerald-100 shadow-md flex items-center justify-center">
+                    <Check className="w-9 h-9 sm:w-12 sm:h-12 text-white" strokeWidth={3} />
                   </div>
 
                   {/* Clear Green Status Badge */}
-                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-100/90 border border-emerald-200 text-[#046C4E] text-xs font-bold tracking-wider uppercase">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#009A5E]" />
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-100/90 border border-emerald-200 text-[#046C4E] text-[11px] sm:text-xs font-bold tracking-wider uppercase max-w-full">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#009A5E] shrink-0" />
                     <span>AUTHENTIC CERTIFICATE</span>
                   </div>
 
                   {/* Primary Verified Heading */}
-                  <h2 className="mt-3.5 font-serif text-2xl sm:text-4xl font-bold text-[#0B1F3A] tracking-tight">
+                  <h2 className="mt-3.5 font-serif text-xl sm:text-4xl font-bold text-[#0B1F3A] tracking-tight wrap-safe">
                     ✓ VERIFIED CERTIFICATE
                   </h2>
 
@@ -277,13 +278,13 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
 
                   {/* Certificate Number & Issuing Brand Highlight */}
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                    <div className="inline-flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white border border-emerald-200/90 shadow-2xs text-sm">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-white border border-emerald-200/90 shadow-2xs text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Certificate No.</span>
-                      <span className="font-mono font-bold text-[#0B1F3A] tracking-wide tabular-nums">
+                      <span className="font-mono font-bold text-[#0B1F3A] tracking-wide tabular-nums break-all">
                         {result.certificateNumber}
                       </span>
                     </div>
-                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-emerald-200/90 shadow-2xs text-sm">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-white border border-emerald-200/90 shadow-2xs text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Issued By</span>
                       <span className="font-bold text-[#065F46] tracking-wide">
                         {issuingBrandName}
@@ -321,14 +322,14 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 </div>
 
                 {/* SHA-256 Data Integrity Verification Strip */}
-                <div className="px-6 sm:px-8 pt-6 pb-2 bg-white">
-                  <div className="rounded-xl bg-[#EEFCF4] border border-emerald-200 px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start gap-3">
+                <div className="px-4 sm:px-8 pt-5 sm:pt-6 pb-2 bg-white">
+                  <div className="rounded-xl bg-[#EEFCF4] border border-emerald-200 px-3.5 sm:px-5 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+                    <div className="flex items-start gap-3 min-w-0">
                       <div className="w-9 h-9 rounded-lg bg-white border border-emerald-200 flex items-center justify-center shrink-0 mt-0.5">
                         <KeyRound className="w-4 h-4 text-[#009A5E]" />
                       </div>
-                      <div>
-                        <p className="text-xs sm:text-sm font-bold text-[#064E3B] tracking-wide">
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-[#064E3B] tracking-wide wrap-safe">
                           ✓ DATA INTEGRITY VERIFIED (SHA-256)
                         </p>
                         <p className="text-xs text-[#047857] mt-0.5 leading-relaxed">
@@ -342,14 +343,14 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                       type="button"
                       onClick={() => setShowFullHash((v) => !v)}
                       title="Click to toggle full SHA-256 digest"
-                      className="self-start sm:self-center px-3 py-1.5 rounded-lg bg-white border border-emerald-200 hover:border-emerald-400 font-mono text-xs font-medium text-[#065F46] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="self-start sm:self-center max-w-full truncate px-3 py-1.5 rounded-lg bg-white border border-emerald-200 hover:border-emerald-400 font-mono text-xs font-medium text-[#065F46] transition-colors shrink-0 cursor-pointer"
                     >
                       HASH: {shortHash}
                     </button>
                   </div>
 
                   {showFullHash && result.canonicalHash && (
-                    <div className="mt-2.5 px-4 py-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 break-all">
+                    <div className="mt-2.5 px-3.5 sm:px-4 py-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 break-all">
                       <span className="font-semibold text-slate-500 mr-2">Full SHA-256:</span>
                       {result.canonicalHash}
                     </div>
@@ -357,11 +358,11 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 </div>
 
                 {/* Verified Certificate Summary Grid */}
-                <div className="px-6 sm:px-8 py-6 bg-white">
+                <div className="px-4 sm:px-8 py-5 sm:py-6 bg-white">
                   <h3 className="text-sm font-bold text-[#0B1F3A] pb-3 border-b border-slate-100">
                     Verified Certificate Details
                   </h3>
-                  <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 text-sm">
+                  <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-4 sm:gap-y-5 text-sm [&>div]:min-w-0 [&>div]:wrap-safe">
                     <div>
                       <dt className="text-xs font-medium text-slate-500">Issuing Brand</dt>
                       <dd className="font-semibold text-[#0B1F3A] mt-0.5">{issuingBrandName}</dd>
@@ -481,39 +482,39 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 aria-label="Archived Certificate Result"
                 className="bg-white border border-amber-300 rounded-2xl shadow-sm overflow-hidden"
               >
-                <div className="bg-gradient-to-b from-amber-50 via-amber-50/40 to-white px-6 sm:px-10 py-9 text-center border-b border-amber-200">
-                  <div className="mx-auto w-20 h-20 rounded-full bg-amber-600 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
-                    <ShieldAlert className="w-10 h-10 text-white" />
+                <div className="bg-gradient-to-b from-amber-50 via-amber-50/40 to-white px-4 sm:px-10 py-7 sm:py-9 text-center border-b border-amber-200">
+                  <div className="mx-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-amber-600 ring-8 ring-amber-100 shadow-md flex items-center justify-center">
+                    <ShieldAlert className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
                   </div>
 
-                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold tracking-wider uppercase">
-                    <span>ARCHIVED RECORD — NOT ACTIVE</span>
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 text-[11px] sm:text-xs font-bold tracking-wider uppercase max-w-full">
+                    <span className="wrap-safe">ARCHIVED RECORD — NOT ACTIVE</span>
                   </div>
 
-                  <h2 className="mt-3.5 font-serif text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  <h2 className="mt-3.5 font-serif text-xl sm:text-3xl font-bold text-slate-900 tracking-tight wrap-safe">
                     ARCHIVED CERTIFICATE
                   </h2>
 
-                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed">
+                  <p className="mt-2.5 text-sm sm:text-base text-amber-900 max-w-xl mx-auto leading-relaxed wrap-safe">
                     {result.message}
                   </p>
 
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Certificate No.</span>
-                      <span className="font-mono font-bold text-[#0B1F3A]">
+                      <span className="font-mono font-bold text-[#0B1F3A] break-all">
                         {result.certificateNumber}
                       </span>
                     </div>
-                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-amber-200 text-sm">
+                    <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-amber-200 text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Issued By</span>
                       <span className="font-bold text-slate-800">{issuingBrandName}</span>
                     </div>
                   </div>
                 </div>
 
-                <div className="px-6 sm:px-8 py-6 bg-white space-y-5">
-                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-4 text-sm">
+                <div className="px-4 sm:px-8 py-5 sm:py-6 bg-white space-y-5">
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-4 text-sm [&>div]:min-w-0 [&>div]:wrap-safe">
                     <div>
                       <dt className="text-xs font-medium text-slate-500">Status</dt>
                       <dd className="font-bold text-amber-800 mt-0.5">
@@ -576,17 +577,17 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 aria-label="Invalid or Unverified Certificate Result"
                 className="bg-white border border-red-200 rounded-2xl shadow-sm overflow-hidden"
               >
-                <div className="bg-gradient-to-b from-red-50 via-red-50/50 to-white px-6 sm:px-10 py-9 text-center border-b border-red-100">
-                  <div className="mx-auto w-20 h-20 rounded-full bg-red-600 ring-8 ring-red-100 shadow-md flex items-center justify-center">
+                <div className="bg-gradient-to-b from-red-50 via-red-50/50 to-white px-4 sm:px-10 py-7 sm:py-9 text-center border-b border-red-100">
+                  <div className="mx-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-red-600 ring-8 ring-red-100 shadow-md flex items-center justify-center">
                     {result.found && result.status === 'CANCELLED' ? (
-                      <ShieldAlert className="w-10 h-10 text-white" />
+                      <ShieldAlert className="w-8 h-8 sm:w-10 sm:h-10 text-white" />
                     ) : (
-                      <X className="w-11 h-11 text-white" strokeWidth={3} />
+                      <X className="w-9 h-9 sm:w-11 sm:h-11 text-white" strokeWidth={3} />
                     )}
                   </div>
 
-                  <div className="mt-5 inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-red-100 border border-red-200 text-red-800 text-xs font-bold tracking-wider uppercase">
-                    <span>
+                  <div className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 border border-red-200 text-red-800 text-[11px] sm:text-xs font-bold tracking-wider uppercase max-w-full">
+                    <span className="wrap-safe">
                       {result.found && result.status === 'CANCELLED'
                         ? 'CERTIFICATE CANCELLED'
                         : result.found
@@ -595,7 +596,7 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                     </span>
                   </div>
 
-                  <h2 className="mt-3.5 font-serif text-2xl sm:text-3xl font-bold text-red-950 tracking-tight">
+                  <h2 className="mt-3.5 font-serif text-xl sm:text-3xl font-bold text-red-950 tracking-tight wrap-safe">
                     {result.found && result.status === 'CANCELLED'
                       ? 'CERTIFICATE OFFICIALLY CANCELLED'
                       : result.found
@@ -603,14 +604,14 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                         : 'CERTIFICATE NOT FOUND'}
                   </h2>
 
-                  <p className="mt-2.5 text-sm sm:text-base text-red-800 max-w-xl mx-auto leading-relaxed">
+                  <p className="mt-2.5 text-sm sm:text-base text-red-800 max-w-xl mx-auto leading-relaxed wrap-safe">
                     {result.message}
                   </p>
 
                   {result.certificateNumber && (
-                    <div className="mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-red-200 text-sm">
+                    <div className="mt-5 inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-red-200 text-xs sm:text-sm max-w-full">
                       <span className="text-slate-500 font-medium">Checked Number</span>
-                      <span className="font-mono font-bold text-red-900">
+                      <span className="font-mono font-bold text-red-900 break-all">
                         {result.certificateNumber}
                       </span>
                     </div>
@@ -618,7 +619,7 @@ export const PublicVerifyView: React.FC<PublicVerifyViewProps> = ({
                 </div>
 
                 {result.found && (
-                  <div className="px-6 sm:px-8 py-6 space-y-4">
+                  <div className="px-4 sm:px-8 py-5 sm:py-6 space-y-4">
                     {result.status === 'CANCELLED' && result.cancelReason && (
                       <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-900">
                         <span className="font-semibold">Cancellation Reason: </span>

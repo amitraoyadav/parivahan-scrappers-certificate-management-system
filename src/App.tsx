@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   KeyRound,
   LogOut,
+  Menu,
   QrCode,
   ShieldCheck,
   UserCheck,
@@ -11,13 +12,26 @@ import {
 } from 'lucide-react';
 import type { AuthStatusResponse, CertificateRecord, SessionInfo } from './shared/types';
 import { api, ApiError, setMemoryScrapRouteToken, setMemoryToken } from './lib/api';
-import { AdminDashboard } from './components/AdminDashboard';
-import { CertificatePreviewModal } from './components/CertificatePreviewModal';
 import { CreateCertificateForm } from './components/CreateCertificateForm';
 import { LoginView } from './components/LoginView';
-import { MakerEditCertificateModal } from './components/MakerEditCertificateModal';
-import { PublicVerifyView } from './components/PublicVerifyView';
 import { RecentCertificatesPanel } from './components/RecentCertificatesPanel';
+
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const CertificatePreviewModal = lazy(() =>
+  import('./components/CertificatePreviewModal').then((m) => ({
+    default: m.CertificatePreviewModal,
+  }))
+);
+const MakerEditCertificateModal = lazy(() =>
+  import('./components/MakerEditCertificateModal').then((m) => ({
+    default: m.MakerEditCertificateModal,
+  }))
+);
+const PublicVerifyView = lazy(() =>
+  import('./components/PublicVerifyView').then((m) => ({ default: m.PublicVerifyView }))
+);
 
 interface RouteState {
   isVerifyRoute: boolean;
@@ -34,12 +48,24 @@ function parseRoute(): RouteState {
   return { isVerifyRoute, certNumber, token };
 }
 
+const ViewLoadingFallback: React.FC<{ label?: string }> = ({ label = 'Loading workspace...' }) => (
+  <div className="w-full min-h-[240px] flex items-center justify-center p-6">
+    <div className="text-center">
+      <div className="w-9 h-9 rounded-lg bg-[#0B1F3A] text-white font-display font-bold text-xs flex items-center justify-center mx-auto">
+        PS
+      </div>
+      <p className="text-xs text-slate-500 mt-2.5">{label}</p>
+    </div>
+  </div>
+);
+
 export default function App() {
   const [route, setRoute] = useState<RouteState>(parseRoute);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [scrapRouteAuthorized, setScrapRouteAuthorized] = useState(false);
   const [loadingAuth, setLoadingAuth] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Maker workspace state
   const [recentCertificates, setRecentCertificates] = useState<CertificateRecord[]>([]);
@@ -127,21 +153,24 @@ export default function App() {
     };
   }, [session, loadRecentForMaker]);
 
-  const navigateToVerify = (certNumber = '', token = '') => {
+  const navigateToVerify = useCallback((certNumber = '', token = '') => {
+    setMobileMenuOpen(false);
     const qs = new URLSearchParams();
     if (certNumber) qs.set('certificateNumber', certNumber);
     if (token) qs.set('token', token);
     const nextUrl = qs.toString() ? `/verify?${qs.toString()}` : '/verify';
     window.history.pushState({}, '', nextUrl);
     setRoute({ isVerifyRoute: true, certNumber, token });
-  };
+  }, []);
 
-  const navigateToPortal = () => {
+  const navigateToPortal = useCallback(() => {
+    setMobileMenuOpen(false);
     window.history.pushState({}, '', '/');
     setRoute({ isVerifyRoute: false, certNumber: '', token: '' });
-  };
+  }, []);
 
   const handleSessionExpired = useCallback(() => {
+    setMobileMenuOpen(false);
     setMemoryToken(null);
     setMemoryScrapRouteToken(null);
     setSession(null);
@@ -155,7 +184,8 @@ export default function App() {
     void loadAuthStatus();
   }, [loadAuthStatus]);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
+    setMobileMenuOpen(false);
     await api.logout();
     setSession(null);
     setScrapRouteAuthorized(false);
@@ -166,21 +196,20 @@ export default function App() {
     setMakerSyncError(null);
     setSessionExpiredNotice(null);
     await loadAuthStatus();
-  };
+  }, [loadAuthStatus]);
 
-  const handleMakerDelete = async (cert: CertificateRecord) => {
-    await api.deleteCertificateMaker(cert.id);
-    if (previewCert?.id === cert.id) {
-      setPreviewCert(null);
-    }
-    if (editingCert?.id === cert.id) {
-      setEditingCert(null);
-    }
-    setMakerNotice(
-      `Certificate ${cert.certificateNumber} has been archived from active records. Its full record remains preserved in Firestore for Main Core Admin restoration and its certificate number remains permanently reserved.`
-    );
-    await loadRecentForMaker();
-  };
+  const handleMakerDelete = useCallback(
+    async (cert: CertificateRecord) => {
+      await api.deleteCertificateMaker(cert.id);
+      setPreviewCert((prev) => (prev?.id === cert.id ? null : prev));
+      setEditingCert((prev) => (prev?.id === cert.id ? null : prev));
+      setMakerNotice(
+        `Certificate ${cert.certificateNumber} has been archived from active records. Its full record remains preserved in Firestore for Main Core Admin restoration and its certificate number remains permanently reserved.`
+      );
+      await loadRecentForMaker();
+    },
+    [loadRecentForMaker]
+  );
 
   const handleQuickAdminUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,6 +221,7 @@ export default function App() {
       setScrapRouteAuthorized(false);
       setSession(adminSession);
       setShowAdminUnlockModal(false);
+      setMobileMenuOpen(false);
       setUnlockPassword('');
     } catch (err) {
       setUnlockError(err instanceof ApiError ? err.message : 'Main Core Admin unlock failed.');
@@ -200,20 +230,49 @@ export default function App() {
     }
   };
 
+  const pdfBranding = useMemo(
+    () => ({
+      customDomain: authStatus?.publicDomain,
+      authorizedSignatory: authStatus?.authorizedSignatory,
+      signatoryDesignation: authStatus?.signatoryDesignation,
+    }),
+    [
+      authStatus?.publicDomain,
+      authStatus?.authorizedSignatory,
+      authStatus?.signatoryDesignation,
+    ]
+  );
+
+  const handleOpenPreview = useCallback((cert: CertificateRecord) => setPreviewCert(cert), []);
+  const handleOpenEdit = useCallback((cert: CertificateRecord) => setEditingCert(cert), []);
+  const handleOpenCertVerify = useCallback(
+    (cert: CertificateRecord) => navigateToVerify(cert.certificateNumber, cert.qrToken),
+    [navigateToVerify]
+  );
+  const handleMakerCreated = useCallback(() => {
+    setMakerNotice(null);
+    void loadRecentForMaker();
+  }, [loadRecentForMaker]);
+  const handleRetryRecentSync = useCallback(() => {
+    void loadRecentForMaker();
+  }, [loadRecentForMaker]);
+
   // Public QR Verification Route (No Login Required)
   if (route.isVerifyRoute) {
     return (
-      <PublicVerifyView
-        initialCertNumber={route.certNumber}
-        initialToken={route.token}
-        onBackToPortal={navigateToPortal}
-      />
+      <Suspense fallback={<ViewLoadingFallback label="Loading verification portal..." />}>
+        <PublicVerifyView
+          initialCertNumber={route.certNumber}
+          initialToken={route.token}
+          onBackToPortal={navigateToPortal}
+        />
+      </Suspense>
     );
   }
 
   if (loadingAuth || !authStatus) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+      <div className="min-h-screen w-full max-w-full bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center">
           <div className="w-10 h-10 rounded-lg bg-[#0B1F3A] text-white font-display font-bold text-sm flex items-center justify-center mx-auto">
             PS
@@ -243,22 +302,27 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Authenticated Top Bar */}
-      <header className="bg-[#0B1F3A] text-white border-b border-white/10 px-4 sm:px-6 py-3.5 sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+    <div className="min-h-screen w-full max-w-full bg-slate-50 flex flex-col">
+      {/* Authenticated Top Bar — Full desktop 3-zone header on md+, clean collapsible mobile menu on <md */}
+      <header className="w-full max-w-full bg-[#0B1F3A] text-white border-b border-white/10 sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-3">
           {/* Zone 1: Brand Wordmark */}
-          <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
-            <div className="w-8 h-8 rounded-lg bg-[#059669] text-white flex items-center justify-center font-display font-bold text-xs">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#059669] text-white flex items-center justify-center font-display font-bold text-xs shrink-0">
               PS
             </div>
-            <span className="font-display font-bold text-base sm:text-lg tracking-tight">
-              Parivahan Scrappers
-            </span>
+            <div className="min-w-0">
+              <span className="block font-display font-bold text-sm sm:text-lg tracking-tight truncate">
+                Parivahan Scrappers
+              </span>
+              <span className="md:hidden block text-[11px] text-emerald-300/90 leading-none mt-0.5 truncate">
+                {session.role === 'main_admin' ? 'Main Core Admin' : 'Certificate Maker'}
+              </span>
+            </div>
           </div>
 
-          {/* Zone 2: Active Role Context */}
-          <div className="hidden md:flex items-center gap-5 text-xs text-slate-300">
+          {/* Zone 2: Active Role Context (Desktop md+) */}
+          <div className="hidden md:flex items-center gap-5 text-xs text-slate-300 min-w-0">
             <span className="inline-flex items-center gap-1.5 font-semibold text-white whitespace-nowrap">
               {session.role === 'main_admin' ? (
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
@@ -280,8 +344,8 @@ export default function App() {
             </button>
           </div>
 
-          {/* Zone 3: Primary Action / Sign Out */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Desktop Primary Actions (md+) */}
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
             {session.role === 'maker' && (
               <button
                 type="button"
@@ -304,19 +368,89 @@ export default function App() {
               Sign Out
             </button>
           </div>
+
+          {/* Mobile Menu Toggle (< md) */}
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-expanded={mobileMenuOpen}
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              <span>{mobileMenuOpen ? 'Close' : 'Menu'}</span>
+            </button>
+          </div>
         </div>
+
+        {/* Collapsible Mobile Navigation Drawer (< md) */}
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-white/10 bg-[#091930] px-4 py-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-300 pb-2.5 border-b border-white/10">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-white min-w-0 truncate">
+                {session.role === 'main_admin' ? (
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                )}
+                <span className="truncate">
+                  {session.role === 'main_admin' ? 'Main Core Admin' : 'Certificate Maker'}
+                </span>
+              </span>
+              <span className="font-mono text-[11px] text-slate-300 truncate max-w-[140px]">
+                {session.username}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => navigateToVerify()}
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 text-emerald-400 shrink-0" />
+                Public QR Verification
+              </button>
+
+              {session.role === 'maker' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setUnlockError(null);
+                    setShowAdminUnlockModal(true);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-400/30 text-xs font-semibold text-white transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4 text-emerald-300 shrink-0" />
+                  Unlock Main Core Admin
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg bg-red-600/20 hover:bg-red-600/40 border border-red-400/30 text-xs font-semibold text-red-100 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                Sign Out
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Main Role-Segregated Workspace */}
-      <main className="flex-1">
+      <main className="flex-1 w-full max-w-full min-w-0">
         {session.role === 'maker' ? (
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-[#0B1F3A]">
+          <div className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-6 sm:space-y-8">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <h1 className="font-display text-xl sm:text-2xl font-bold text-[#0B1F3A] wrap-safe">
                   Certificate Maker Workspace
                 </h1>
-                <p className="text-sm text-slate-600 mt-0.5">
+                <p className="text-xs sm:text-sm text-slate-600 mt-0.5 leading-relaxed">
                   Role: Certificate Maker · Authorized for new certificate issuance and managing the
                   latest five records.
                 </p>
@@ -324,15 +458,15 @@ export default function App() {
             </div>
 
             {makerNotice && (
-              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                  <span>{makerNotice}</span>
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
+                  <span className="wrap-safe">{makerNotice}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMakerNotice(null)}
-                  className="p-1 rounded-md text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                  className="p-1.5 rounded-md text-emerald-700 hover:bg-emerald-100 cursor-pointer shrink-0"
                   aria-label="Dismiss notice"
                 >
                   <X className="w-4 h-4" />
@@ -341,21 +475,14 @@ export default function App() {
             )}
 
             <CreateCertificateForm
-              onCertificateCreated={() => {
-                setMakerNotice(null);
-                void loadRecentForMaker();
-              }}
-              onPreviewCertificate={(cert) => setPreviewCert(cert)}
+              onCertificateCreated={handleMakerCreated}
+              onPreviewCertificate={handleOpenPreview}
               onSessionExpired={handleSessionExpired}
               initialScrapRouteAuthorized={scrapRouteAuthorized}
               onScrapRouteAuthChange={setScrapRouteAuthorized}
               scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
               scrapRoutePinStatus={authStatus.scrapRoutePinStatus}
-              pdfBranding={{
-                customDomain: authStatus.publicDomain,
-                authorizedSignatory: authStatus.authorizedSignatory,
-                signatoryDesignation: authStatus.signatoryDesignation,
-              }}
+              pdfBranding={pdfBranding}
             />
 
             <RecentCertificatesPanel
@@ -365,97 +492,98 @@ export default function App() {
               syncStatus={makerSyncStatus}
               lastSyncedAt={makerLastSyncedAt}
               syncError={makerSyncError}
-              onRetrySync={() => void loadRecentForMaker()}
-              onPreview={(cert) => setPreviewCert(cert)}
-              onEdit={(cert) => setEditingCert(cert)}
+              onRetrySync={handleRetryRecentSync}
+              onPreview={handleOpenPreview}
+              onEdit={handleOpenEdit}
               onDelete={handleMakerDelete}
-              onOpenVerify={(cert) => navigateToVerify(cert.certificateNumber, cert.qrToken)}
-              pdfBranding={{
-                customDomain: authStatus.publicDomain,
-                authorizedSignatory: authStatus.authorizedSignatory,
-                signatoryDesignation: authStatus.signatoryDesignation,
-              }}
+              onOpenVerify={handleOpenCertVerify}
+              pdfBranding={pdfBranding}
             />
           </div>
         ) : (
-          <AdminDashboard
-            session={session}
-            onSessionUpdated={(next) => setSession(next)}
-            onPreviewCertificate={(cert) => setPreviewCert(cert)}
-            onOpenPublicVerify={(cert) => navigateToVerify(cert.certificateNumber, cert.qrToken)}
-            initialScrapRouteAuthorized={scrapRouteAuthorized}
-            onScrapRouteAuthChange={setScrapRouteAuthorized}
-            scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
-            scrapRoutePinStatus={authStatus.scrapRoutePinStatus}
-            pdfBranding={{
-              customDomain: authStatus.publicDomain,
-              authorizedSignatory: authStatus.authorizedSignatory,
-              signatoryDesignation: authStatus.signatoryDesignation,
-            }}
-          />
+          <Suspense fallback={<ViewLoadingFallback label="Loading Main Core Admin Console..." />}>
+            <AdminDashboard
+              session={session}
+              onSessionUpdated={setSession}
+              onPreviewCertificate={handleOpenPreview}
+              onOpenPublicVerify={handleOpenCertVerify}
+              initialScrapRouteAuthorized={scrapRouteAuthorized}
+              onScrapRouteAuthChange={setScrapRouteAuthorized}
+              scrapRoutePinConfigured={authStatus.scrapRoutePinConfigured}
+              scrapRoutePinStatus={authStatus.scrapRoutePinStatus}
+              pdfBranding={pdfBranding}
+            />
+          </Suspense>
         )}
       </main>
 
-      {/* Institutional Certificate Preview Modal */}
-      <CertificatePreviewModal
-        certificate={previewCert}
-        onClose={() => setPreviewCert(null)}
-        onOpenPublicVerify={(cert) => {
-          setPreviewCert(null);
-          navigateToVerify(cert.certificateNumber, cert.qrToken);
-        }}
-        pdfBranding={{
-          customDomain: authStatus.publicDomain,
-          authorizedSignatory: authStatus.authorizedSignatory,
-          signatoryDesignation: authStatus.signatoryDesignation,
-        }}
-      />
+      {/* Institutional Certificate Preview Modal (Lazy-loaded on demand) */}
+      {previewCert && (
+        <Suspense fallback={null}>
+          <CertificatePreviewModal
+            certificate={previewCert}
+            onClose={() => setPreviewCert(null)}
+            onOpenPublicVerify={(cert) => {
+              setPreviewCert(null);
+              navigateToVerify(cert.certificateNumber, cert.qrToken);
+            }}
+            pdfBranding={pdfBranding}
+          />
+        </Suspense>
+      )}
 
-      {/* Streamlined Maker Certificate Edit Modal */}
-      <MakerEditCertificateModal
-        key={editingCert?.id ?? 'closed'}
-        certificate={editingCert}
-        onClose={() => setEditingCert(null)}
-        onSaved={(updated) => {
-          setEditingCert(null);
-          setPreviewCert(updated);
-          setMakerNotice(
-            `Certificate ${updated.certificateNumber} updated to v${updated.version}. SHA-256 integrity hash, QR verification token, preview, and PDF have been refreshed.`
-          );
-          void loadRecentForMaker();
-        }}
-      />
+      {/* Streamlined Maker Certificate Edit Modal (Lazy-loaded on demand) */}
+      {editingCert && (
+        <Suspense fallback={null}>
+          <MakerEditCertificateModal
+            key={editingCert.id}
+            certificate={editingCert}
+            onClose={() => setEditingCert(null)}
+            onSaved={(updated) => {
+              setEditingCert(null);
+              setPreviewCert(updated);
+              setMakerNotice(
+                `Certificate ${updated.certificateNumber} updated to v${updated.version}. SHA-256 integrity hash, QR verification token, preview, and PDF have been refreshed.`
+              );
+              void loadRecentForMaker();
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Separate Main Core Admin Unlock Modal (accessible from Maker view) */}
       {showAdminUnlockModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white rounded-xl border border-slate-200 w-full max-w-md shadow-xl overflow-hidden">
-            <div className="px-6 py-4 bg-[#0B1F3A] text-white flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                <h3 className="font-display font-bold text-base">Main Core Admin Unlock</h3>
+          <div className="bg-white rounded-xl border border-slate-200 w-full max-w-md max-h-[92vh] overflow-y-auto shadow-xl">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#0B1F3A] text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                <h3 className="font-display font-bold text-sm sm:text-base truncate">
+                  Main Core Admin Unlock
+                </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowAdminUnlockModal(false)}
-                className="p-1 rounded-md text-slate-300 hover:bg-white/10 cursor-pointer"
+                aria-label="Close Main Core Admin unlock modal"
+                className="p-1.5 rounded-md text-slate-300 hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleQuickAdminUnlock} className="p-6 space-y-4">
+            <form onSubmit={handleQuickAdminUnlock} className="p-4 sm:p-6 space-y-4">
               <p className="text-xs text-slate-600 leading-relaxed">
                 Enter the separate Main Core Admin password to access the full certificate registry,
                 statistics, protected edit/cancel/delete controls, audit logs, backups, and settings.
               </p>
               {unlockError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                  <span>{unlockError}</span>
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                  <span className="wrap-safe">{unlockError}</span>
                 </div>
               )}
               <div>
@@ -475,18 +603,18 @@ export default function App() {
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#059669]"
                 />
               </div>
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowAdminUnlockModal(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={unlockBusy}
-                  className="px-5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {unlockBusy ? 'Verifying...' : 'Unlock Console'}
                 </button>
@@ -498,3 +626,4 @@ export default function App() {
     </div>
   );
 }
+

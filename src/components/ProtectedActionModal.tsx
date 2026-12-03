@@ -165,19 +165,21 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
     >
-      <div className="bg-white rounded-xl border border-slate-200 w-full max-w-xl max-h-[92vh] overflow-y-auto shadow-xl">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2.5">
+      <div className="bg-white rounded-xl border border-slate-200 w-full max-w-xl max-h-[92vh] overflow-y-auto shadow-xl min-w-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50 sticky top-0 z-10 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <ShieldAlert
-              className={`w-5 h-5 ${isDestructive ? 'text-red-600' : 'text-[#0B1F3A]'}`}
+              className={`w-5 h-5 shrink-0 ${isDestructive ? 'text-red-600' : 'text-[#0B1F3A]'}`}
             />
-            <div>
-              <h3 className="font-display font-bold text-base text-[#0B1F3A]">{titles[mode]}</h3>
-              <p className="text-xs font-mono text-slate-500">
+            <div className="min-w-0">
+              <h3 className="font-display font-bold text-sm sm:text-base text-[#0B1F3A] wrap-safe">
+                {titles[mode]}
+              </h3>
+              <p className="text-[11px] sm:text-xs font-mono text-slate-500 wrap-safe">
                 {certificate.certificateNumber} · {certificate.vehicleRegNumber}
               </p>
             </div>
@@ -185,22 +187,23 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+            aria-label="Close dialog"
+            className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-4 min-w-0">
           {error && (
-            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2">
+            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm flex items-start gap-2 wrap-safe">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{error}</span>
+              <span className="min-w-0">{error}</span>
             </div>
           )}
 
           {mode === 'edit' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pb-4 border-b border-slate-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pb-4 border-b border-slate-200 min-w-0">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Owner Name</label>
                 <input
@@ -480,18 +483,18 @@ export const ProtectedActionModal: React.FC<ProtectedActionModalProps> = ({
             />
           </div>
 
-          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-slate-200">
+          <div className="pt-3 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 border-t border-slate-200">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 cursor-pointer"
+              className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium text-slate-700 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className={`px-5 py-2 rounded-lg text-sm font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer ${
+              className={`w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-lg text-sm font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer ${
                 isDestructive
                   ? 'bg-red-700 hover:bg-red-800'
                   : 'bg-[#0B1F3A] hover:bg-[#132f57]'

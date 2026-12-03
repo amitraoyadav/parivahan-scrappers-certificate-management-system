@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -6,6 +6,7 @@ import {
   Archive,
   Ban,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Database,
   Download,
@@ -49,7 +50,11 @@ import {
   type PdfBrandingOptions,
 } from '../lib/pdfGenerator';
 import { CreateCertificateForm } from './CreateCertificateForm';
-import { ProtectedActionModal, type ProtectedActionMode } from './ProtectedActionModal';
+import type { ProtectedActionMode } from './ProtectedActionModal';
+
+const ProtectedActionModal = lazy(() =>
+  import('./ProtectedActionModal').then((m) => ({ default: m.ProtectedActionModal }))
+);
 
 interface AdminDashboardProps {
   session: SessionInfo;
@@ -75,6 +80,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   pdfBranding,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('registry');
+  const [mobileTabMenuOpen, setMobileTabMenuOpen] = useState(false);
 
   // Registry & Stats + Continuous Sync State
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -495,19 +501,81 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const navItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'registry', label: 'Full Registry', icon: <ShieldCheck className="w-4 h-4" /> },
-    { id: 'issue', label: 'Make Certificate', icon: <FilePlus2 className="w-4 h-4" /> },
-    { id: 'integrity', label: 'Integrity & Backup', icon: <ShieldAlert className="w-4 h-4" /> },
-    { id: 'audit', label: 'Audit Logs', icon: <ClipboardList className="w-4 h-4" /> },
-    { id: 'backups', label: 'Backups & Restore', icon: <Database className="w-4 h-4" /> },
-    { id: 'settings', label: 'Settings & Health', icon: <Settings className="w-4 h-4" /> },
+    { id: 'registry', label: 'Full Registry', icon: <ShieldCheck className="w-4 h-4 shrink-0" /> },
+    { id: 'issue', label: 'Make Certificate', icon: <FilePlus2 className="w-4 h-4 shrink-0" /> },
+    { id: 'integrity', label: 'Integrity & Backup', icon: <ShieldAlert className="w-4 h-4 shrink-0" /> },
+    { id: 'audit', label: 'Audit Logs', icon: <ClipboardList className="w-4 h-4 shrink-0" /> },
+    { id: 'backups', label: 'Backups & Restore', icon: <Database className="w-4 h-4 shrink-0" /> },
+    { id: 'settings', label: 'Settings & Health', icon: <Settings className="w-4 h-4 shrink-0" /> },
   ];
 
+  const activeNavItem = navItems.find((item) => item.id === activeTab) ?? navItems[0];
+
+  const { paginatedCertificates, totalRegistryPages, safeRegistryPage, registryStartIdx, registryEndIdx } =
+    useMemo(() => {
+      const totalPages = Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE));
+      const safePage = Math.min(registryPage, totalPages);
+      const start = (safePage - 1) * REGISTRY_PAGE_SIZE;
+      const end = Math.min(safePage * REGISTRY_PAGE_SIZE, certificates.length);
+      return {
+        paginatedCertificates: certificates.slice(start, end),
+        totalRegistryPages: totalPages,
+        safeRegistryPage: safePage,
+        registryStartIdx: certificates.length === 0 ? 0 : start + 1,
+        registryEndIdx: end,
+      };
+    }, [certificates, registryPage]);
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+    <div className="max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 min-w-0">
       {/* Sub-Navigation Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
-        <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg overflow-x-auto">
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center justify-between gap-3 sm:gap-4 mb-5 min-w-0">
+        {/* Mobile Collapsible Section Switcher (< md) */}
+        <div className="md:hidden w-full min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileTabMenuOpen((prev) => !prev)}
+            aria-expanded={mobileTabMenuOpen}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-[#0B1F3A] text-white text-sm font-semibold shadow-xs cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0 truncate">
+              {activeNavItem.icon}
+              <span className="truncate">{activeNavItem.label}</span>
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 shrink-0 transition-transform ${
+                mobileTabMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {mobileTabMenuOpen && (
+            <div className="mt-1.5 p-1.5 bg-white border border-slate-200 rounded-xl shadow-md grid grid-cols-1 gap-1">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileTabMenuOpen(false);
+                    setBanner(null);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-left transition-colors cursor-pointer ${
+                    activeTab === item.id
+                      ? 'bg-[#0B1F3A] text-white'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Horizontal Tab Bar (md+) */}
+        <div className="hidden md:flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg max-w-full min-w-0 scroll-x-smooth">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -528,14 +596,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 sm:gap-3 w-full md:w-auto shrink-0">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
             {syncStatus === 'error' ? (
-              <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
+              <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
             ) : syncStatus === 'syncing' ? (
-              <RefreshCw className="w-3.5 h-3.5 text-[#0B1F3A] animate-spin" />
+              <RefreshCw className="w-3.5 h-3.5 text-[#0B1F3A] animate-spin shrink-0" />
             ) : (
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#059669]" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
             )}
             {syncStatus === 'error'
               ? 'Sync Error'
@@ -606,51 +674,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {activeTab === 'registry' && (
         <div className="space-y-6">
           {/* 4-Column KPI Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Total Certificates</p>
-              <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 min-w-0">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500">Total Certificates</p>
+              <p className="font-mono text-xl sm:text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
                 {stats?.totalCertificates ?? 0}
               </p>
-              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums">
                 {stats?.issuedToday ?? 0} today · {stats?.issuedThisMonth ?? 0} this month
               </p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Active Verified</p>
-              <p className="font-mono text-2xl font-bold text-[#059669] mt-1 tabular-nums">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 min-w-0">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500">Active Verified</p>
+              <p className="font-mono text-xl sm:text-2xl font-bold text-[#059669] mt-1 tabular-nums">
                 {stats?.activeCertificates ?? 0}
               </p>
-              <p className="text-xs text-slate-500 mt-1">Valid for public QR lookup</p>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-1">Valid for public QR lookup</p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Cancelled / Archived</p>
-              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 min-w-0">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500">Cancelled / Archived</p>
+              <p className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-1 tabular-nums">
                 {stats?.cancelledCertificates ?? 0}{' '}
                 <span className="text-slate-300 font-normal">/</span>{' '}
                 {stats?.softDeletedCertificates ?? 0}
               </p>
-              <p className="text-xs text-slate-500 mt-1">Archived records remain restorable</p>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-1">Archived records restorable</p>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Reserved Number Pools</p>
-              <p className="font-mono text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 min-w-0">
+              <p className="text-[11px] sm:text-xs font-medium text-slate-500">Reserved Number Pools</p>
+              <p className="font-mono text-xl sm:text-2xl font-bold text-[#0B1F3A] mt-1 tabular-nums">
                 {stats?.reservedCertNumbers ?? 0}
               </p>
-              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums">
                 {stats?.totalBackups ?? 0} verified backup snapshot(s)
               </p>
             </div>
           </div>
 
           {/* Search & Filter Toolbar */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden w-full min-w-0">
+            <div className="p-3.5 sm:p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 min-w-0">
+              <div className="relative flex-1 w-full md:max-w-md min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -658,12 +726,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     setSearchQuery(e.target.value);
                     setRegistryPage(1);
                   }}
-                  placeholder="Search cert no., reg no., owner, vehicle, chassis..."
-                  className="w-full pl-10 pr-4 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#059669]"
+                  placeholder="Search cert no., reg no., owner, vehicle..."
+                  className="w-full pl-10 pr-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#059669]"
                 />
               </div>
 
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+              <div className="grid grid-cols-4 sm:flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-full md:w-auto">
                 {(['ALL', 'ACTIVE', 'CANCELLED', 'SOFT_DELETED'] as const).map((st) => (
                   <button
                     key={st}
@@ -672,7 +740,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setStatusFilter(st);
                       setRegistryPage(1);
                     }}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-colors text-center truncate cursor-pointer ${
                       statusFilter === st
                         ? 'bg-white text-[#0B1F3A] shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -716,33 +784,190 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                      <th className="py-3 px-5">Certificate & Reg. No.</th>
-                      <th className="py-3 px-4">Owner</th>
-                      <th className="py-3 px-4">Vehicle & Chassis</th>
-                      <th className="py-3 px-4">Date & Ver.</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-5 text-right">Protected Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {certificates
-                      .slice(
-                        (Math.min(
-                          registryPage,
-                          Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE))
-                        ) -
-                          1) *
-                          REGISTRY_PAGE_SIZE,
-                        Math.min(
-                          registryPage,
-                          Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE))
-                        ) * REGISTRY_PAGE_SIZE
-                      )
-                      .map((cert) => {
+              <div>
+                {/* Mobile Card List (< md) */}
+                <div className="md:hidden divide-y divide-slate-200">
+                  {paginatedCertificates.map((cert) => {
+                    const isSr = getCertificateBrand(cert) === 'scrap_route';
+                    return (
+                      <article key={cert.id} className="p-4 space-y-3 min-w-0">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-sm text-[#0B1F3A] tabular-nums break-all">
+                                {cert.certificateNumber}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${
+                                  isSr
+                                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                                    : 'bg-blue-50 text-[#0B1F3A] border-blue-200'
+                                }`}
+                              >
+                                {isSr ? 'Scrap Route' : 'Parivahan'}
+                              </span>
+                            </div>
+                            <div className="font-mono text-xs text-slate-500 tabular-nums mt-0.5 break-all">
+                              {cert.scrappingRegNumber}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-xs font-bold shrink-0 ${
+                              cert.status === 'ACTIVE'
+                                ? 'text-[#059669]'
+                                : cert.status === 'CANCELLED'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-600'
+                            }`}
+                          >
+                            {cert.status === 'SOFT_DELETED' ? 'ARCHIVED' : cert.status}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs bg-slate-50 rounded-lg p-3 border border-slate-100">
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-slate-500">Owner</div>
+                            <div className="font-semibold text-slate-900 wrap-safe mt-0.5">
+                              {cert.ownerName}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-slate-500">Vehicle RC No.</div>
+                            <div className="font-mono font-semibold text-slate-900 wrap-safe mt-0.5">
+                              {cert.vehicleRegNumber}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-slate-500">Vehicle &amp; Chassis</div>
+                            <div className="text-slate-700 wrap-safe mt-0.5">
+                              {cert.make} {cert.model} ·{' '}
+                              <span className="font-mono">
+                                {formatChassisOrEngine(cert.chassisNumber, cert.unhideChassisEngine)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] text-slate-500">Issue Date</div>
+                            <div className="font-mono text-slate-700 tabular-nums mt-0.5">
+                              {cert.issueDate} · v{cert.version}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onPreviewCertificate(cert)}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await api.getCertificateById(cert.id);
+                                await downloadCertificatePdf(res.certificate, pdfBranding);
+                              } catch {
+                                await downloadCertificatePdf(cert, pdfBranding);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#132f57] text-xs font-semibold text-white cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            PDF
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenHistory(cert)}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            History
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionCert(cert);
+                              setActionMode('edit');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          {cert.status === 'ACTIVE' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionCert(cert);
+                                setActionMode('cancel');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-800 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              Cancel
+                            </button>
+                          )}
+                          {cert.status !== 'SOFT_DELETED' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActionCert(cert);
+                                setActionMode('soft_delete');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-800 cursor-pointer"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              Archive
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionCert(cert);
+                                  setActionMode('restore');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                Restore
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionCert(cert);
+                                  setActionMode('permanent_delete');
+                                }}
+                                className="px-2.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-xs font-semibold text-white cursor-pointer"
+                              >
+                                Purge
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table (md+) */}
+                <div className="hidden md:block scroll-x-smooth">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                        <th className="py-3 px-5">Certificate & Reg. No.</th>
+                        <th className="py-3 px-4">Owner</th>
+                        <th className="py-3 px-4">Vehicle & Chassis</th>
+                        <th className="py-3 px-4">Date & Ver.</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-5 text-right">Protected Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {paginatedCertificates.map((cert) => {
                       const isSr = getCertificateBrand(cert) === 'scrap_route';
                       return (
                       <tr key={cert.id} className="hover:bg-slate-50/70">
@@ -901,45 +1126,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </tr>
                       );
                     })}
-                  </tbody>
-                </table>
+                    </tbody>
+                  </table>
+                </div>
                 {/* Pagination Footer */}
-                {(() => {
-                  const totalPages = Math.max(1, Math.ceil(certificates.length / REGISTRY_PAGE_SIZE));
-                  const safePage = Math.min(registryPage, totalPages);
-                  const startIdx = (safePage - 1) * REGISTRY_PAGE_SIZE + 1;
-                  const endIdx = Math.min(safePage * REGISTRY_PAGE_SIZE, certificates.length);
-                  return (
-                    <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
-                      <span className="font-mono tabular-nums">
-                        Showing {startIdx}–{endIdx} of {certificates.length} certificate(s)
+                <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+                  <span className="font-mono tabular-nums">
+                    Showing {registryStartIdx}–{registryEndIdx} of {certificates.length} certificate(s)
+                  </span>
+                  {totalRegistryPages > 1 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={safeRegistryPage <= 1}
+                        onClick={() => setRegistryPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 sm:py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <span className="font-mono font-semibold text-[#0B1F3A] tabular-nums">
+                        Page {safeRegistryPage} / {totalRegistryPages}
                       </span>
-                      {totalPages > 1 && (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={safePage <= 1}
-                            onClick={() => setRegistryPage((p) => Math.max(1, p - 1))}
-                            className="px-3 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
-                          >
-                            Previous
-                          </button>
-                          <span className="font-mono font-semibold text-[#0B1F3A] tabular-nums">
-                            Page {safePage} / {totalPages}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={safePage >= totalPages}
-                            onClick={() => setRegistryPage((p) => Math.min(totalPages, p + 1))}
-                            className="px-3 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
-                          >
-                            Next
-                          </button>
-                        </div>
-                      )}
+                      <button
+                        type="button"
+                        disabled={safeRegistryPage >= totalRegistryPages}
+                        onClick={() => setRegistryPage((p) => Math.min(totalRegistryPages, p + 1))}
+                        className="px-3 py-1.5 sm:py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
                     </div>
-                  );
-                })()}
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -968,11 +1186,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* ==================================================================== */}
       {activeTab === 'integrity' && (
         <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-[#059669]" />
-                <h2 className="font-display font-bold text-base text-[#0B1F3A] tracking-tight">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-5 h-5 text-[#059669] shrink-0" />
+                <h2 className="font-display font-bold text-sm sm:text-base text-[#0B1F3A] tracking-tight wrap-safe">
                   PERMANENT CERTIFICATE DATABASE HEALTH
                 </h2>
               </div>
@@ -983,23 +1201,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 without automatically modifying, repairing, or deleting any database record.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 w-full lg:w-auto shrink-0">
               <button
                 type="button"
                 onClick={() => void handleExportRegistry()}
                 disabled={exportingRegistry}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-[#0B1F3A] disabled:opacity-50 cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs sm:text-sm font-semibold text-[#0B1F3A] disabled:opacity-50 cursor-pointer"
               >
-                <Download className="w-4 h-4" />
+                <Download className="w-4 h-4 shrink-0" />
                 {exportingRegistry ? 'Exporting JSON...' : 'Export Full Registry JSON'}
               </button>
               <button
                 type="button"
                 onClick={() => void loadIntegrityMonitor()}
                 disabled={loadingIntegrity}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#132f57] text-white text-xs sm:text-sm font-semibold disabled:opacity-50 cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#132f57] text-white text-xs sm:text-sm font-semibold disabled:opacity-50 cursor-pointer"
               >
-                <RefreshCw className={`w-4 h-4 ${loadingIntegrity ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`w-4 h-4 shrink-0 ${loadingIntegrity ? 'animate-spin' : ''}`} />
                 {loadingIntegrity ? 'Auditing...' : 'Run Read-Only Integrity Audit'}
               </button>
             </div>
@@ -1315,9 +1533,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Discrepancy Report Table (Read-Only) */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
-                  <div>
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden min-w-0">
+                <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
                     <h3 className="font-display font-bold text-sm text-[#0B1F3A]">
                       Read-Only Discrepancy Report
                     </h3>
@@ -1326,55 +1544,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       auto-repairs, or deletes any certificate record.
                     </p>
                   </div>
-                  <span className="font-mono text-xs text-slate-600 tabular-nums">
+                  <span className="font-mono text-xs text-slate-600 tabular-nums shrink-0">
                     {integrityReport.discrepancies.length} finding(s)
                   </span>
                 </div>
                 {integrityReport.discrepancies.length === 0 ? (
-                  <div className="p-8 text-center text-sm text-emerald-800 bg-emerald-50/40">
+                  <div className="p-6 sm:p-8 text-center text-sm text-emerald-800 bg-emerald-50/40">
                     All certificate hashes, brand prefixes, reserved numbers, version histories,
                     and backup checks passed with zero discrepancies.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                          <th className="py-3 px-5">Severity</th>
-                          <th className="py-3 px-4">Code</th>
-                          <th className="py-3 px-4">Certificate</th>
-                          <th className="py-3 px-5">Finding &amp; Details</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {integrityReport.discrepancies.map((d, idx) => (
-                          <tr key={`${d.code}_${d.certificateId ?? idx}`}>
-                            <td className="py-3 px-5">
-                              <span
-                                className={`font-bold px-2 py-0.5 rounded text-[11px] ${
-                                  d.severity === 'CRITICAL'
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {d.severity}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-800">{d.code}</td>
-                            <td className="py-3 px-4 font-mono text-[#0B1F3A]">
+                  <>
+                    {/* Mobile Discrepancy Cards (< md) */}
+                    <div className="md:hidden divide-y divide-slate-200 text-xs">
+                      {integrityReport.discrepancies.map((d, idx) => (
+                        <div key={`${d.code}_${d.certificateId ?? idx}`} className="p-4 space-y-2 min-w-0">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span
+                              className={`font-bold px-2 py-0.5 rounded text-[11px] ${
+                                d.severity === 'CRITICAL'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {d.severity}
+                            </span>
+                            <span className="font-mono text-[#0B1F3A] font-semibold break-all">
                               {d.certificateNumber || '-'}
-                            </td>
-                            <td className="py-3 px-5 text-slate-700">
-                              <div>{d.message}</div>
-                              {d.details && (
-                                <div className="text-[11px] text-slate-500 mt-0.5">{d.details}</div>
-                              )}
-                            </td>
+                            </span>
+                          </div>
+                          <div className="font-mono font-semibold text-slate-800 wrap-safe">{d.code}</div>
+                          <div className="text-slate-700 wrap-safe">{d.message}</div>
+                          {d.details && (
+                            <div className="text-[11px] text-slate-500 wrap-safe">{d.details}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Desktop Discrepancy Table (md+) */}
+                    <div className="hidden md:block scroll-x-smooth">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                            <th className="py-3 px-5">Severity</th>
+                            <th className="py-3 px-4">Code</th>
+                            <th className="py-3 px-4">Certificate</th>
+                            <th className="py-3 px-5">Finding &amp; Details</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200">
+                          {integrityReport.discrepancies.map((d, idx) => (
+                            <tr key={`${d.code}_${d.certificateId ?? idx}`}>
+                              <td className="py-3 px-5">
+                                <span
+                                  className={`font-bold px-2 py-0.5 rounded text-[11px] ${
+                                    d.severity === 'CRITICAL'
+                                      ? 'bg-red-100 text-red-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {d.severity}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-mono text-slate-800">{d.code}</td>
+                              <td className="py-3 px-4 font-mono text-[#0B1F3A]">
+                                {d.certificateNumber || '-'}
+                              </td>
+                              <td className="py-3 px-5 text-slate-700">
+                                <div>{d.message}</div>
+                                {d.details && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5">{d.details}</div>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -1405,9 +1653,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB 3: AUDIT LOGS */}
       {/* ==================================================================== */}
       {activeTab === 'audit' && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden min-w-0">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                 Immutable Security & Certificate Audit Logs
               </h2>
@@ -1416,11 +1664,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 deletion, backup, and credential rotation.
               </p>
             </div>
-            <span className="text-xs font-mono text-slate-500 tabular-nums">
+            <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
               {auditLogs.length} event(s)
             </span>
           </div>
-          <div className="overflow-x-auto">
+
+          {/* Mobile Audit Log Cards (< md) */}
+          <div className="md:hidden divide-y divide-slate-200 text-xs">
+            {auditLogs.map((log) => (
+              <div key={log.id} className="p-4 space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-mono font-bold text-[#0B1F3A] wrap-safe">
+                    {log.action}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                    {new Date(log.timestamp).toLocaleString()}
+                  </span>
+                </div>
+                <div className="text-slate-700 wrap-safe">
+                  <span className="font-semibold">{log.actor}</span>
+                  <span className="text-slate-400"> · {log.actorRole}</span>
+                  {log.certificateNumber && (
+                    <span className="font-mono text-[#0B1F3A] ml-2">{log.certificateNumber}</span>
+                  )}
+                </div>
+                {log.reason && <p className="text-slate-600 wrap-safe">{log.reason}</p>}
+                {log.ipAddress && (
+                  <div className="font-mono text-[11px] text-slate-400">IP: {log.ipAddress}</div>
+                )}
+              </div>
+            ))}
+            {auditLogs.length === 0 && (
+              <div className="py-8 px-4 text-center text-slate-500">
+                No audit logs recorded yet.
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Audit Log Table (md+) */}
+          <div className="hidden md:block scroll-x-smooth">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
@@ -1474,12 +1756,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* ==================================================================== */}
       {activeTab === 'backups' && (
         <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
+          <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+            <div className="min-w-0">
               <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                 Verified Database Backups & Restore Dry-Run
               </h2>
-              <p className="text-xs text-slate-600 mt-1">
+              <p className="text-xs text-slate-600 mt-1 leading-relaxed wrap-safe">
                 Every backup stores a SHA-256 cryptographic checksum independently of Vercel&apos;s
                 ephemeral filesystem. Scheduled daily backups run via{' '}
                 <code className="font-mono text-[#0B1F3A]">/api/cron/backup</code> protected by{' '}
@@ -1490,9 +1772,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               type="button"
               onClick={handleCreateBackup}
               disabled={backupBusy}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold transition-colors disabled:opacity-50 sm:whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Database className="w-4 h-4" />
+              <Database className="w-4 h-4 shrink-0" />
               {backupBusy ? 'Creating Snapshot...' : 'Create Manual Verified Backup'}
             </button>
           </div>
@@ -1776,8 +2058,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
 
           {/* Snapshots Table */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="overflow-x-auto">
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden min-w-0">
+            {/* Mobile Backup Cards (< md) */}
+            <div className="md:hidden divide-y divide-slate-200 text-xs">
+              {backups.map((b) => (
+                <div key={b.id} className="p-4 space-y-2.5 min-w-0">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-[#0B1F3A] break-all">{b.id}</div>
+                      <div className="text-slate-500 mt-0.5">
+                        {new Date(b.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                      {b.trigger}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 bg-slate-50 rounded-lg p-2.5 border border-slate-100 font-mono text-[11px]">
+                    <div>
+                      <span className="text-slate-500 font-sans block">Records</span>
+                      {b.certificateCount} certs · {b.reservedCertCount} res
+                    </div>
+                    <div>
+                      <span className="text-slate-500 font-sans block">Size</span>
+                      {(b.sizeBytes / 1024).toFixed(1)} KB
+                    </div>
+                    <div className="col-span-2 truncate text-slate-600">
+                      SHA-256: {b.sha256Checksum.slice(0, 24)}...
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void api.downloadBackupJson(b.id)}
+                      disabled={backupBusy}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleStagingVerify(b.id)}
+                      disabled={backupBusy}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 font-semibold text-emerald-900 cursor-pointer"
+                    >
+                      <FlaskConical className="w-3.5 h-3.5" />
+                      Verify Staging
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDryRun(b.id)}
+                      disabled={backupBusy}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-[#0B1F3A] cursor-pointer"
+                    >
+                      Restore Dry-Run
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {backups.length === 0 && (
+                <div className="py-8 px-4 text-center text-slate-500">
+                  No backup snapshots created yet. Zero old backups imported.
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Backup Table (md+) */}
+            <div className="hidden md:block scroll-x-smooth">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
@@ -1856,13 +2204,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB 5: SETTINGS, GOOGLE DRIVE, PASSWORD ROTATION & HEALTH */}
       {/* ==================================================================== */}
       {activeTab === 'settings' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 min-w-0">
           {/* Left Column: Facility & Drive Settings */}
-          <div className="lg:col-span-7 space-y-6">
+          <div className="lg:col-span-7 min-w-0 space-y-5 sm:space-y-6">
             {settings && (
               <form
                 onSubmit={handleSaveSettings}
-                className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4 min-w-0"
               >
                 <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                   Facility Branding, Backup Retention & Google Drive Sync
@@ -1953,9 +2301,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 {/* Optional Independent Google Drive Section */}
                 <div className="pt-4 border-t border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <FolderSync className="w-4 h-4 text-[#059669]" />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FolderSync className="w-4 h-4 text-[#059669] shrink-0" />
                       <span className="text-sm font-semibold text-[#0B1F3A]">
                         Optional Independent Google Drive Sync
                       </span>
@@ -1998,7 +2346,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="pt-2 flex justify-end">
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#132f57] text-white text-sm font-semibold cursor-pointer"
+                    className="w-full sm:w-auto px-5 py-2.5 sm:py-2 rounded-lg bg-[#0B1F3A] hover:bg-[#132f57] text-white text-sm font-semibold cursor-pointer"
                   >
                     Save Configuration
                   </button>
@@ -2007,9 +2355,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             {/* Password Rotation & Session Invalidation */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 min-w-0">
               <div className="flex items-center gap-2 mb-2">
-                <KeyRound className="w-4 h-4 text-[#059669]" />
+                <KeyRound className="w-4 h-4 text-[#059669] shrink-0" />
                 <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                   Password Rotation & Global Session Invalidation
                 </h2>
@@ -2123,7 +2471,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold cursor-pointer"
+                    className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold cursor-pointer"
                   >
                     Rotate Password & Invalidate Old Sessions
                   </button>
@@ -2133,12 +2481,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           {/* Right Column: Platform Health & Error Logs */}
-          <div className="lg:col-span-5 space-y-6">
+          <div className="lg:col-span-5 min-w-0 space-y-5 sm:space-y-6">
             {/* Owner-Only, Secret-Free Configuration Health Check */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-[#059669]" />
+                  <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" />
                   <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                     Configuration Health Check
                   </h2>
@@ -2149,7 +2497,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {configHealth ? (
-                <dl className="space-y-3 text-xs">
+                <dl className="space-y-3 text-xs [&>div]:flex-col sm:[&>div]:flex-row [&>div]:gap-1 sm:[&>div]:gap-4 [&>div>dd]:text-left sm:[&>div>dd]:text-right [&>div>dd]:min-w-0 [&>div>dd]:wrap-safe">
                   <div className="flex items-start justify-between py-2 border-b border-slate-100 gap-4">
                     <dt className="text-slate-600">Main Core Admin Source</dt>
                     <dd className="text-right">
@@ -2354,23 +2702,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="button"
                   onClick={handleClearLockouts}
                   disabled={clearingLockouts}
-                  className="shrink-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#0B1F3A] cursor-pointer"
+                  className="w-full sm:w-auto shrink-0 px-3 py-2 sm:py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#0B1F3A] cursor-pointer"
                 >
                   {clearingLockouts ? 'Clearing Lockouts...' : 'Clear Login & PIN Lockouts'}
                 </button>
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 min-w-0">
               <div className="flex items-center gap-2 mb-4">
-                <Activity className="w-4 h-4 text-[#059669]" />
+                <Activity className="w-4 h-4 text-[#059669] shrink-0" />
                 <h2 className="font-display font-bold text-base text-[#0B1F3A]">
                   Platform Health & Storage Backend
                 </h2>
               </div>
 
               {healthInfo && (
-                <dl className="space-y-3 text-xs">
+                <dl className="space-y-3 text-xs [&>div]:flex-col sm:[&>div]:flex-row [&>div]:gap-1 sm:[&>div]:gap-4 [&>div>dd]:text-left sm:[&>div>dd]:text-right [&>div>dd]:min-w-0 [&>div>dd]:wrap-safe">
                   <div className="flex justify-between py-2 border-b border-slate-100">
                     <dt className="text-slate-500">Storage Mode</dt>
                     <dd className="font-mono font-semibold text-[#0B1F3A] text-right">
@@ -2453,38 +2801,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Protected Edit / Cancel / Archive / Permanent Delete / Restore Modal */}
-      <ProtectedActionModal
-        key={`${actionCert?.id ?? 'none'}_${actionMode ?? 'none'}`}
-        certificate={actionCert}
-        mode={actionMode}
-        onClose={() => {
-          setActionCert(null);
-          setActionMode(null);
-        }}
-        onSuccess={async () => {
-          setBanner({ type: 'success', text: 'Protected action authorized and recorded in audit logs.' });
-          await Promise.all([loadRegistryAndStats(), loadAuditLogs()]);
-        }}
-      />
+      {/* Protected Edit / Cancel / Archive / Permanent Delete / Restore Modal (Lazy-loaded) */}
+      {actionCert && actionMode && (
+        <Suspense fallback={null}>
+          <ProtectedActionModal
+            key={`${actionCert.id}_${actionMode}`}
+            certificate={actionCert}
+            mode={actionMode}
+            onClose={() => {
+              setActionCert(null);
+              setActionMode(null);
+            }}
+            onSuccess={async () => {
+              setBanner({ type: 'success', text: 'Protected action authorized and recorded in audit logs.' });
+              await Promise.all([loadRegistryAndStats(), loadAuditLogs()]);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Immutable Certificate Version History Modal */}
       {(historyPayload || historyLoading) && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white rounded-xl border border-slate-200 w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl">
-            <div className="px-6 py-4 bg-[#0B1F3A] text-white flex items-center justify-between sticky top-0 z-10">
-              <div className="flex items-center gap-2.5">
-                <History className="w-5 h-5 text-emerald-400" />
-                <div>
-                  <h3 className="font-display font-bold text-base">
+          <div className="bg-white rounded-xl border border-slate-200 w-full max-w-3xl max-h-[90vh] overflow-y-auto shadow-2xl min-w-0">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-[#0B1F3A] text-white flex items-center justify-between gap-3 sticky top-0 z-10 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <History className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-display font-bold text-sm sm:text-base wrap-safe">
                     Immutable Certificate Version History
                   </h3>
                   {historyPayload && (
-                    <p className="text-xs font-mono text-slate-300">
+                    <p className="text-[11px] sm:text-xs font-mono text-slate-300 wrap-safe">
                       {historyPayload.certificate.certificateNumber} · Current v
                       {historyPayload.certificate.version} · Status:{' '}
                       {historyPayload.certificate.status === 'SOFT_DELETED'
@@ -2496,17 +2848,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <button
                 type="button"
+                aria-label="Close version history"
                 onClick={() => {
                   setHistoryPayload(null);
                   setHistoryError(null);
                 }}
-                className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-5 text-xs">
+            <div className="p-4 sm:p-6 space-y-5 text-xs min-w-0">
               {historyLoading ? (
                 <div className="py-10 text-center text-slate-500">
                   Loading immutable version records from Firestore...
