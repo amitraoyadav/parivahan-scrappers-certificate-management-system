@@ -156,9 +156,19 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
 
   const borderTone = 'border-[#0D2847]';
   const primaryTextTone = 'text-[#0D2847]';
-  const sectionBgTone = 'bg-[#DCE8F5] border-[#B4CBE5] text-[#143E6D]';
+  const sectionBgTone = isScrapRoute
+    ? 'bg-[#DCE8F5]/70 border-[#B4CBE5] text-[#143E6D]'
+    : 'bg-[#DCE8F5] border-[#B4CBE5] text-[#143E6D]';
+  const tableCellBg = isScrapRoute ? 'bg-transparent' : 'bg-white';
   const tableBorderTone = 'border-[#B4CBE5]';
   const termBadgeBg = 'bg-[#0D2847]';
+
+  const sheetBaseWidth = 780;
+  const computedScale =
+    fitToScreen && containerWidth < sheetBaseWidth
+      ? Math.max(0.32, Math.min(1, containerWidth / sheetBaseWidth))
+      : 1;
+  const isScaled = computedScale < 0.999;
 
   const displayChassis = formatChassisOrEngine(certificate.chassisNumber, unhideChassisEngine);
   const displayEngine = formatChassisOrEngine(certificate.engineNumber, unhideChassisEngine);
@@ -237,6 +247,20 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
               <Download className="w-3.5 h-3.5" />
               {downloadingPdf ? 'Loading Record...' : 'Download Official PDF'}
             </button>
+            {containerWidth < sheetBaseWidth && (
+              <button
+                type="button"
+                onClick={() => setFitToScreen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap"
+              >
+                {fitToScreen ? (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                )}
+                {fitToScreen ? 'Actual Size' : 'Fit to Screen'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -249,44 +273,105 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
         </div>
 
         {/* Exact Official A4 Certificate Visual Preview */}
-        <div className="p-4 sm:p-6 overflow-y-auto bg-slate-200/70">
-          <div className="bg-white mx-auto max-w-[780px] p-3 shadow-md">
-            {/* Double-Line Outer Border */}
-            <div className={`border-[2.5px] ${borderTone} p-[4px]`}>
-              <div className={`border ${borderTone} px-5 sm:px-7 py-5 relative overflow-hidden bg-white`}>
-                {/* Subtle Circular Watermark */}
-                <svg
-                  viewBox="0 0 400 400"
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute left-1/2 top-[48%] -translate-x-1/2 -translate-y-1/2 w-[380px] h-[380px] opacity-30"
-                >
-                  <defs>
-                    <path id="wmTopArc" d="M 55,200 A 145,145 0 1,1 345,200" />
-                    <path id="wmBottomArc" d="M 345,200 A 145,145 0 1,1 55,200" />
-                  </defs>
-                  <circle cx="200" cy="200" r="192" fill="none" stroke="#94A3B8" strokeWidth="3" />
-                  <circle
-                    cx="200"
-                    cy="200"
-                    r="183"
-                    fill="none"
-                    stroke="#94A3B8"
-                    strokeWidth="1.6"
-                    strokeDasharray="7 5"
-                  />
-                  <circle cx="200" cy="200" r="175" fill="none" stroke="#94A3B8" strokeWidth="1.2" />
-                  <circle cx="200" cy="200" r="128" fill="none" stroke="#94A3B8" strokeWidth="1" />
-                  <text fill="#94A3B8" fontSize="22" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="4">
-                    <textPath href="#wmTopArc" startOffset="50%" textAnchor="middle">
-                      {brandHeaderName}
-                    </textPath>
-                  </text>
-                  <text fill="#94A3B8" fontSize="14" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="2">
-                    <textPath href="#wmBottomArc" startOffset="50%" textAnchor="middle">
-                      RESPONSIBLE RECYCLING • GREENER INDIA
-                    </textPath>
-                  </text>
-                </svg>
+        <div
+          ref={previewContainerRef}
+          className={`p-3 sm:p-6 overflow-y-auto bg-slate-200/70 ${
+            fitToScreen ? 'overflow-x-hidden' : 'overflow-x-auto'
+          }`}
+        >
+          <div
+            className="mx-auto"
+            style={
+              isScaled
+                ? {
+                    width: `${Math.round(sheetBaseWidth * computedScale)}px`,
+                    height:
+                      sheetNaturalHeight > 0
+                        ? `${Math.ceil(sheetNaturalHeight * computedScale)}px`
+                        : 'auto',
+                  }
+                : { width: `${sheetBaseWidth}px`, maxWidth: fitToScreen ? '100%' : 'none' }
+            }
+          >
+            <div
+              ref={a4SheetRef}
+              className="bg-white w-[780px] p-3 shadow-md origin-top-left"
+              style={isScaled ? { transform: `scale(${computedScale})` } : undefined}
+            >
+              {/* Double-Line Outer Border */}
+              <div className={`border-[2.5px] ${borderTone} p-[4px]`}>
+                <div className={`border ${borderTone} px-5 sm:px-7 py-5 relative overflow-hidden bg-white`}>
+                  {/* Subtle Circular Watermark */}
+                  {isScrapRoute ? (
+                    <svg
+                      viewBox="0 0 400 400"
+                      aria-hidden="true"
+                      className="pointer-events-none select-none absolute left-1/2 top-[51%] -translate-x-1/2 -translate-y-1/2 w-[370px] h-[370px] opacity-40"
+                    >
+                      <defs>
+                        <path id="srWmTopArc" d="M 55,200 A 145,145 0 1,1 345,200" />
+                        <path id="srWmBottomArc" d="M 46,200 A 154,154 0 0,0 354,200" />
+                      </defs>
+                      <circle cx="200" cy="200" r="192" fill="none" stroke="#94A3B8" strokeWidth="3" />
+                      <circle
+                        cx="200"
+                        cy="200"
+                        r="183"
+                        fill="none"
+                        stroke="#94A3B8"
+                        strokeWidth="1.7"
+                        strokeDasharray="7 5"
+                      />
+                      <circle cx="200" cy="200" r="175" fill="none" stroke="#94A3B8" strokeWidth="1.4" />
+                      <circle cx="200" cy="200" r="125" fill="none" stroke="#94A3B8" strokeWidth="1.2" />
+                      <circle cx="200" cy="200" r="117" fill="none" stroke="#94A3B8" strokeWidth="0.7" />
+                      <circle cx="50" cy="200" r="3.2" fill="#94A3B8" />
+                      <circle cx="350" cy="200" r="3.2" fill="#94A3B8" />
+                      <text fill="#94A3B8" fontSize="21" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="3.5">
+                        <textPath href="#srWmTopArc" startOffset="50%" textAnchor="middle">
+                          {COMPANY_HEADER_NAME}
+                        </textPath>
+                      </text>
+                      <text fill="#94A3B8" fontSize="13.5" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="2">
+                        <textPath href="#srWmBottomArc" startOffset="50%" textAnchor="middle">
+                          RESPONSIBLE RECYCLING • GREENER INDIA
+                        </textPath>
+                      </text>
+                    </svg>
+                  ) : (
+                    <svg
+                      viewBox="0 0 400 400"
+                      aria-hidden="true"
+                      className="pointer-events-none select-none absolute left-1/2 top-[48%] -translate-x-1/2 -translate-y-1/2 w-[380px] h-[380px] opacity-30"
+                    >
+                      <defs>
+                        <path id="wmTopArc" d="M 55,200 A 145,145 0 1,1 345,200" />
+                        <path id="wmBottomArc" d="M 345,200 A 145,145 0 1,1 55,200" />
+                      </defs>
+                      <circle cx="200" cy="200" r="192" fill="none" stroke="#94A3B8" strokeWidth="3" />
+                      <circle
+                        cx="200"
+                        cy="200"
+                        r="183"
+                        fill="none"
+                        stroke="#94A3B8"
+                        strokeWidth="1.6"
+                        strokeDasharray="7 5"
+                      />
+                      <circle cx="200" cy="200" r="175" fill="none" stroke="#94A3B8" strokeWidth="1.2" />
+                      <circle cx="200" cy="200" r="128" fill="none" stroke="#94A3B8" strokeWidth="1" />
+                      <text fill="#94A3B8" fontSize="22" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="4">
+                        <textPath href="#wmTopArc" startOffset="50%" textAnchor="middle">
+                          {brandHeaderName}
+                        </textPath>
+                      </text>
+                      <text fill="#94A3B8" fontSize="14" fontWeight="700" fontFamily="Georgia, serif" letterSpacing="2">
+                        <textPath href="#wmBottomArc" startOffset="50%" textAnchor="middle">
+                          RESPONSIBLE RECYCLING • GREENER INDIA
+                        </textPath>
+                      </text>
+                    </svg>
+                  )}
 
                 {/* Cancelled Watermark */}
                 {certificate.status === 'CANCELLED' && (
@@ -305,11 +390,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                         {COMPANY_HEADER_NAME}
                       </h4>
                       {isScrapRoute && (
-                        <div className="mt-1 flex items-center gap-1.5 font-serif font-bold text-[13px] text-[#006045]">
-                          <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#006045] text-white shrink-0">
-                            <Check className="w-2.5 h-2.5 stroke-[3]" />
-                          </span>
-                          <span>{SCRAP_ROUTE_UNIT_SUBTITLE}</span>
+                        <div className="mt-1 font-serif font-bold text-[11.5px] tracking-[0.06em] text-[#006045]">
+                          {SCRAP_ROUTE_UNIT_SUBTITLE}
                         </div>
                       )}
                       <div className="mt-2.5 space-y-1 text-xs text-[#1D293D]">
@@ -376,10 +458,8 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     <p className="font-serif text-xs sm:text-[13px] leading-relaxed text-[#1D293D] mt-3.5 text-justify">
                       This certificate is issued by{' '}
                       <strong className={`font-bold ${primaryTextTone}`}>
-                        {COMPANY_HEADER_NAME},
+                        {COMPANY_HEADER_NAME}, {SCRAP_ROUTE_UNIT_SUBTITLE},
                       </strong>{' '}
-                      a verified unit of{' '}
-                      <strong className={`font-bold ${primaryTextTone}`}>Scrap Route,</strong>{' '}
                       confirming the receipt of the mentioned vehicle for responsible dismantling
                       and environmentally sound recycling.
                     </p>
@@ -398,7 +478,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     <div className={`${sectionBgTone} border px-3 py-1 font-serif font-bold text-xs`}>
                       A. OWNER DETAILS
                     </div>
-                    <div className={`border-x border-b ${tableBorderTone} bg-white grid grid-cols-[34%_66%] text-xs`}>
+                    <div className={`border-x border-b ${tableBorderTone} ${tableCellBg} grid grid-cols-[34%_66%] text-xs`}>
                       <div className={`px-3 py-1.5 font-bold text-[#1D293D] border-r ${tableBorderTone}`}>
                         Owner Name
                       </div>
@@ -436,7 +516,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     <div className={`mt-1 border ${tableBorderTone} grid grid-cols-[76%_24%]`}>
                       {/* Left Vehicle Info Table */}
                       <div className="border-r border-[#B4CBE5] text-xs">
-                        <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] border-b border-[#B4CBE5] ${tableCellBg}`}>
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Registration No. for Scrapping
                           </div>
@@ -444,7 +524,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                             {certificate.scrappingRegNumber}
                           </div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] border-b border-[#B4CBE5] ${tableCellBg}`}>
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Vehicle Reg. (RC) No.
                           </div>
@@ -452,31 +532,31 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                             {certificate.vehicleRegNumber}
                           </div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] border-b border-[#B4CBE5] ${tableCellBg}`}>
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Chassis No.
                           </div>
                           <div className="px-3 py-1 text-[#1D293D]">{displayChassis}</div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] ${tableCellBg}`}>
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Engine No.
                           </div>
                           <div className="px-3 py-1 text-[#1D293D]">{displayEngine}</div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] ${tableCellBg}`}>
                           <div className="px-3 py-1 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Maker (Bike Brand)
                           </div>
                           <div className="px-3 py-1 text-[#1D293D]">{certificate.make}</div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] border-b border-[#B4CBE5] ${tableCellBg}`}>
                           <div className="px-3 py-1.5 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Model
                           </div>
                           <div className="px-3 py-1.5 text-[#1D293D]">{certificate.model}</div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] border-b border-[#B4CBE5] bg-white">
+                        <div className={`grid grid-cols-[41%_59%] border-b border-[#B4CBE5] ${tableCellBg}`}>
                           <div className="px-3 py-1.5 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Year of Manufacture
                           </div>
@@ -484,7 +564,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                             {certificate.manufactureYear}
                           </div>
                         </div>
-                        <div className="grid grid-cols-[41%_59%] bg-white/80">
+                        <div className={`grid grid-cols-[41%_59%] ${isScrapRoute ? 'bg-transparent' : 'bg-white/80'}`}>
                           <div className="px-3 py-1.5 pb-4 font-bold text-[#1D293D] border-r border-[#B4CBE5]">
                             Date of Handover
                           </div>
@@ -495,7 +575,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                       </div>
 
                       {/* Right QR Verification Panel */}
-                      <div className="bg-white p-3 flex flex-col items-center justify-center text-center">
+                      <div className={`${tableCellBg} p-3 flex flex-col items-center justify-center text-center`}>
                         <div className="border border-[#CAD5E2] rounded p-1.5 bg-white">
                           {qrDataUrl ? (
                             <img
@@ -553,7 +633,7 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                         {COMPANY_HEADER_NAME}
                       </div>
                       {isScrapRoute ? (
-                        <div className="font-serif font-bold text-[10px] text-[#006045]">
+                        <div className="font-serif font-bold text-[9.5px] tracking-[0.04em] text-[#006045]">
                           {SCRAP_ROUTE_UNIT_SUBTITLE}
                         </div>
                       ) : (
@@ -574,14 +654,6 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                       <div className={`border-t ${borderTone} w-44 pt-1 font-serif font-bold text-xs ${primaryTextTone}`}>
                         Authorised Signatory
                       </div>
-                      {isScrapRoute && (
-                        <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#006045]">
-                          <span className="inline-flex items-center justify-center w-3 h-3 rounded-full bg-[#006045] text-white shrink-0">
-                            <Check className="w-2 h-2 stroke-[3]" />
-                          </span>
-                          <span>Digitally Signed Certificate</span>
-                        </div>
-                      )}
                     </div>
 
                     <div className="border-l border-[#CAD5E2] pl-4 space-y-2 text-[11px] text-[#334155]">
@@ -612,16 +684,16 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                     </div>
                   </div>
 
-                  {/* Bottom Digital Verification Section (Scrap Route ONLY) */}
+                  {/* Bottom Verification Statement Box (Scrap Route ONLY) */}
                   {isScrapRoute && (
-                    <div className="mt-4 border border-[#B4CBE5] border-l-[4px] border-l-[#006045] bg-[#F3F9F6] px-3.5 py-2.5 flex items-center justify-between gap-3">
+                    <div className="mt-4 border border-[#B4CBE5] border-l-[4px] border-l-[#0D2847] bg-[#F4F8FC] px-3.5 py-2.5 flex items-center justify-between gap-3">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 font-serif font-bold text-[11px] text-[#0D2847] tracking-wide">
+                          <div className="flex items-center gap-1.5 font-serif font-bold text-[11.5px] text-[#0D2847]">
                             <span className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full bg-[#006045] text-white shrink-0">
                               <Check className="w-2.5 h-2.5 stroke-[3]" />
                             </span>
-                            <span>DIGITALLY SIGNED &amp; ONLINE VERIFIABLE</span>
+                            <span>Digitally Signed &amp; Online Verifiable Certificate</span>
                           </div>
                           {confirmedVerificationStatus?.confirmed && (
                             <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#006045]">
@@ -630,10 +702,10 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                           )}
                         </div>
                         <p className="font-serif text-[10.5px] text-[#334155] mt-1 leading-snug">
-                          This certificate can be independently verified online using its unique QR
-                          code and Certificate Number.
+                          This certificate is digitally issued and can be independently verified
+                          through its unique QR code and certificate number.
                         </p>
-                        <div className="mt-1.5 pt-1.5 border-t border-[#CFDFD6] space-y-0.5 text-[10px]">
+                        <div className="mt-1.5 pt-1.5 border-t border-[#B4CBE5] space-y-0.5 text-[10px]">
                           <div className="flex items-baseline gap-1.5">
                             <span className="font-semibold text-[#475569] shrink-0">
                               Certificate Number:
@@ -667,14 +739,16 @@ export const CertificatePreviewModal: React.FC<CertificatePreviewModalProps> = (
                   {/* Bottom Footer */}
                   <div className="mt-5 pt-2 border-t border-[#9EA9B5] flex items-center justify-between gap-2 text-[10px]">
                     <div className="text-[#475569]">
-                      Computer Generated Certificate • Digitally Verified
+                      {isScrapRoute
+                        ? 'Computer Generated Certificate • Online Verifiable'
+                        : 'Computer Generated Certificate • Digitally Verified'}
                     </div>
                     <div className="font-bold text-[#0D2847]">Scan QR Code to Verify</div>
                   </div>
                 </div>
               </div>
             </div>
-            </div>
+          </div>
           </div>
 
           {certificate.versionHistory && certificate.versionHistory.length > 0 && (

@@ -6,9 +6,9 @@ import { formatChassisOrEngine } from '../shared/vehicleData';
 export const COMPANY_HEADER_NAME = 'PARIVAHAN SCRAPPERS';
 export const COMPANY_BOTTOM_SUBTITLE = 'A UNIT OF SCRAP ROUTE';
 export const SCRAP_ROUTE_HEADER_NAME = 'SCRAP ROUTE';
-export const SCRAP_ROUTE_UNIT_SUBTITLE = 'A Unit of Scrap Route (Verified)';
+export const SCRAP_ROUTE_UNIT_SUBTITLE = 'A UNIT OF SCRAP ROUTE (VERIFIED)';
 export const SCRAP_ROUTE_ISSUER_DESCRIPTION =
-  'This certificate is issued by PARIVAHAN SCRAPPERS, a verified unit of Scrap Route, confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.';
+  'This certificate is issued by PARIVAHAN SCRAPPERS, A UNIT OF SCRAP ROUTE (VERIFIED), confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.';
 export const COMPANY_ADDRESS_LINE = 'B12, Dwarka, New Delhi.';
 export const COMPANY_PHONE_LINE = '8506925495';
 export const COMPANY_WEBSITE_LINE = 'https://parivahanscrappers.netlify.app/';
@@ -119,8 +119,8 @@ const PARIVAHAN_COLORS: BrandPalette = {
   greenBoxFill: [237, 247, 242], // #EDF7F2
   greenBoxBorder: [207, 223, 214], // #CFDFD6
   greenBoxText: [20, 56, 40], // #143828
-  watermarkStroke: [222, 227, 224], // #DEE3E0
-  watermarkText: [224, 228, 226], // #E0E4E2
+  watermarkStroke: [214, 222, 232], // #D6DEE8 subtle print-friendly blue-grey
+  watermarkText: [210, 219, 230], // #D2DBE6 subtle print-friendly blue-grey
 };
 
 const SCRAP_ROUTE_COLORS: BrandPalette = {
@@ -417,6 +417,139 @@ function drawVerifiedCheckBadge(
 }
 
 /**
+ * Draws the complete, unclipped circular PARIVAHAN SCRAPPERS watermark for Scrap Route PDFs.
+ * Sized and centered so the full 360-degree seal sits cleanly behind Sections A/B/C without
+ * intersecting the QR code image or page borders, using subtle print-friendly blue-grey tones.
+ */
+function drawScrapRouteCircularWatermark(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  palette: BrandPalette
+): void {
+  const outerR = 54.0;
+  const dashR = 51.6;
+  const innerRingR = 49.4;
+  const centerRingR = 35.2;
+  const bandMidR = (innerRingR + centerRingR) / 2; // 42.3mm
+
+  doc.saveGraphicsState();
+
+  // Outer solid ring
+  doc.setDrawColor(...palette.watermarkStroke);
+  doc.setLineWidth(0.88);
+  doc.circle(cx, cy, outerR, 'S');
+
+  // Middle dashed ring (72 crisp evenly spaced segments around the full 360 deg)
+  doc.setLineWidth(0.48);
+  const dashCount = 72;
+  const step = (Math.PI * 2) / dashCount;
+  for (let i = 0; i < dashCount; i++) {
+    const a1 = i * step;
+    const a2 = a1 + step * 0.52;
+    doc.line(
+      cx + dashR * Math.cos(a1),
+      cy + dashR * Math.sin(a1),
+      cx + dashR * Math.cos(a2),
+      cy + dashR * Math.sin(a2)
+    );
+  }
+
+  // Inner solid ring
+  doc.setLineWidth(0.42);
+  doc.circle(cx, cy, innerRingR, 'S');
+
+  // Inner emblem boundary ring + subtle inner hairline ring
+  doc.setLineWidth(0.36);
+  doc.circle(cx, cy, centerRingR, 'S');
+  doc.setLineWidth(0.22);
+  doc.circle(cx, cy, centerRingR - 2.2, 'S');
+
+  // Subtle decorative divider dots at 9 o'clock (180 deg) and 3 o'clock (0 deg)
+  doc.setFillColor(...palette.watermarkText);
+  doc.circle(cx - bandMidR, cy, 0.9, 'F');
+  doc.circle(cx + bandMidR, cy, 0.9, 'F');
+
+  // Top curved arc: PARIVAHAN SCRAPPERS (baseline centered neatly inside the circular band)
+  doc.setTextColor(...palette.watermarkText);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(11.6);
+  const topText = COMPANY_HEADER_NAME;
+  const topRadius = 40.6;
+  const topSpanDeg = 128;
+  const topStartDeg = -90 - topSpanDeg / 2;
+  const topStepDeg = topSpanDeg / Math.max(1, topText.length - 1);
+
+  for (let i = 0; i < topText.length; i++) {
+    const ch = topText[i];
+    if (ch === ' ') continue;
+    const deg = topStartDeg + i * topStepDeg;
+    const rad = (deg * Math.PI) / 180;
+    const tx = cx + topRadius * Math.cos(rad);
+    const ty = cy + topRadius * Math.sin(rad);
+    const rotDeg = -(deg + 90);
+    doc.text(ch, tx, ty, { align: 'center', angle: rotDeg });
+  }
+
+  // Bottom curved arc: RESPONSIBLE RECYCLING  •  GREENER INDIA (upright left-to-right)
+  doc.setFont('times', 'bold');
+  doc.setFontSize(8.2);
+  const bottomText = 'RESPONSIBLE RECYCLING  •  GREENER INDIA';
+  const bottomRadius = 43.4;
+  const bottomSpanDeg = 136;
+  const bottomStartDeg = 90 + bottomSpanDeg / 2;
+  const bottomStepDeg = bottomSpanDeg / Math.max(1, bottomText.length - 1);
+
+  for (let i = 0; i < bottomText.length; i++) {
+    const ch = bottomText[i];
+    if (ch === ' ') continue;
+    const deg = bottomStartDeg - i * bottomStepDeg;
+    const rad = (deg * Math.PI) / 180;
+    const tx = cx + bottomRadius * Math.cos(rad);
+    const ty = cy + bottomRadius * Math.sin(rad);
+    const rotDeg = 90 - deg;
+    doc.text(ch, tx, ty, { align: 'center', angle: rotDeg });
+  }
+
+  doc.restoreGraphicsState();
+}
+
+/**
+ * Draws a section header bar with subtle translucent fill on Scrap Route so the full-circle
+ * watermark stays visibly continuous behind header bands while borders and text remain 100% crisp.
+ */
+function drawSectionHeaderBar(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  palette: BrandPalette,
+  isScrapRoute: boolean
+): void {
+  if (isScrapRoute) {
+    doc.saveGraphicsState();
+    const gStateCtor = (doc as unknown as { GState?: new (p: { opacity: number }) => unknown })
+      .GState;
+    if (typeof gStateCtor === 'function') {
+      doc.setGState(new gStateCtor({ opacity: 0.68 }));
+    }
+    doc.setFillColor(...palette.sectionFill);
+    doc.rect(x, y, w, h, 'F');
+    doc.restoreGraphicsState();
+
+    doc.setDrawColor(...palette.tableBorder);
+    doc.setLineWidth(0.3);
+    doc.rect(x, y, w, h, 'S');
+  } else {
+    doc.setFillColor(...palette.sectionFill);
+    doc.setDrawColor(...palette.tableBorder);
+    doc.setLineWidth(0.3);
+    doc.rect(x, y, w, h, 'FD');
+  }
+}
+
+/**
  * Draws the subtle circular watermark behind the central certificate content.
  * Matches the exact circular rings, top/bottom curved text arcs, and faint inner emblem
  * visible behind the intro paragraph, Owner/Vehicle tables, and Section C in PS-26-R1001042.pdf.
@@ -646,9 +779,8 @@ function drawIntroParagraph(
   const words: Array<{ text: string; bold: boolean }> = isScrapRoute
     ? [
         ...'This certificate is issued by'.split(' ').map((text) => ({ text, bold: false })),
-        { text: `${COMPANY_HEADER_NAME},`, bold: true },
-        ...'a verified unit of'.split(' ').map((text) => ({ text, bold: false })),
-        { text: 'Scrap Route,', bold: true },
+        ...`${COMPANY_HEADER_NAME},`.split(' ').map((text) => ({ text, bold: true })),
+        ...`${SCRAP_ROUTE_UNIT_SUBTITLE},`.split(' ').map((text) => ({ text, bold: true })),
         ...'confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.'
           .split(' ')
           .map((text) => ({ text, bold: false })),
@@ -786,7 +918,11 @@ export async function buildCertificatePdfDoc(
   // =========================================================================
   // 2. SUBTLE CIRCULAR WATERMARK BEHIND CENTRAL CONTENT
   // =========================================================================
-  drawCircularWatermark(doc, centerX, 148.8, brandHeaderName, palette);
+  if (isScrapRoute) {
+    drawScrapRouteCircularWatermark(doc, centerX, 152.0, palette);
+  } else {
+    drawCircularWatermark(doc, centerX, 148.8, brandHeaderName, palette);
+  }
 
   // =========================================================================
   // 3. TOP HEADER — BRANDING & RESPONSIBLE RECYCLING PANEL
@@ -800,23 +936,22 @@ export async function buildCertificatePdfDoc(
     doc.setTextColor(...palette.primary);
     doc.text(COMPANY_HEADER_NAME, contentX, 16.4);
 
-    // Elegant verified unit subtitle directly under PARIVAHAN SCRAPPERS
-    drawVerifiedCheckBadge(doc, iconX + 0.1, 21.15, 1.4, palette.leafGreen);
+    // Formal subtitle directly below PARIVAHAN SCRAPPERS (Location 1 of 3)
     doc.setFont('times', 'bold');
-    doc.setFontSize(9.5);
+    doc.setFontSize(8.8);
     doc.setTextColor(...palette.leafGreen);
-    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contactTextX, 22.15);
+    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contentX, 22.1, { charSpace: 0.28 });
 
     // Contact rows spaced cleanly below the verified subtitle (no Netlify website on Scrap Route)
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.3);
     doc.setTextColor(...palette.inkDark);
 
-    drawPinIcon(doc, iconX, 28.5, palette.primary);
-    doc.text(COMPANY_ADDRESS_LINE, contactTextX, 29.3);
+    drawPinIcon(doc, iconX, 28.6, palette.primary);
+    doc.text(COMPANY_ADDRESS_LINE, contactTextX, 29.4);
 
-    drawPhoneIcon(doc, iconX, 34.4, palette.primary);
-    doc.text(COMPANY_PHONE_LINE, contactTextX, 35.3);
+    drawPhoneIcon(doc, iconX, 34.5, palette.primary);
+    doc.text(COMPANY_PHONE_LINE, contactTextX, 35.4);
   } else {
     doc.setFont('times', 'bold');
     doc.setFontSize(23.2);
@@ -964,22 +1099,23 @@ export async function buildCertificatePdfDoc(
         : 8.0;
 
   // Section A Header Bar
-  doc.setFillColor(...palette.sectionFill);
-  doc.setDrawColor(...palette.tableBorder);
-  doc.setLineWidth(0.3);
-  doc.rect(contentX, secAY, contentW, secAHdrH, 'FD');
+  drawSectionHeaderBar(doc, contentX, secAY, contentW, secAHdrH, palette, isScrapRoute);
 
   doc.setFont('times', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(...palette.sectionText);
   doc.text('A. OWNER DETAILS', contentX + 2.6, secAY + 4.15);
 
-  // Section A White Table Body (opaque white masks watermark cleanly inside owner fields)
+  // Section A Table Body (transparent on Scrap Route so full circular watermark stays unclipped)
   const ownerBodyY = secAY + secAHdrH;
-  doc.setFillColor(255, 255, 255);
   doc.setDrawColor(...palette.tableBorder);
   doc.setLineWidth(0.3);
-  doc.rect(contentX, ownerBodyY, contentW, secABodyH, 'FD');
+  if (isScrapRoute) {
+    doc.rect(contentX, ownerBodyY, contentW, secABodyH, 'S');
+  } else {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(contentX, ownerBodyY, contentW, secABodyH, 'FD');
+  }
   doc.line(ownerSplitX, ownerBodyY, ownerSplitX, ownerBodyY + secABodyH);
 
   ownerRows.forEach((row, idx) => {
@@ -1047,10 +1183,7 @@ export async function buildCertificatePdfDoc(
   const secBHdrH = 6.2;
 
   // Section B Header Bar
-  doc.setFillColor(...palette.sectionFill);
-  doc.setDrawColor(...palette.tableBorder);
-  doc.setLineWidth(0.3);
-  doc.rect(contentX, secBY, contentW, secBHdrH, 'FD');
+  drawSectionHeaderBar(doc, contentX, secBY, contentW, secBHdrH, palette, isScrapRoute);
 
   doc.setFont('times', 'bold');
   doc.setFontSize(9.5);
@@ -1065,11 +1198,13 @@ export async function buildCertificatePdfDoc(
   const qrPanelW = contentRight - qrPanelX; // 46.2mm
   const qrCenterX = qrPanelX + qrPanelW / 2; // 177.9mm
 
-  // Solid white fill behind vehicle rows text and QR panel, leaving the bottom strip open
-  // so the curved watermark bottom arc peeks through cleanly.
-  doc.setFillColor(255, 255, 255);
-  doc.rect(contentX, vehTableY, qrPanelX - contentX, 52.0, 'F');
-  doc.rect(qrPanelX, vehTableY, qrPanelW, vehTableH, 'F');
+  // Standard Parivahan keeps its existing white fill behavior; Scrap Route keeps the table
+  // interior transparent so the complete circular watermark remains continuously visible.
+  if (!isScrapRoute) {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(contentX, vehTableY, qrPanelX - contentX, 52.0, 'F');
+    doc.rect(qrPanelX, vehTableY, qrPanelW, vehTableH, 'F');
+  }
 
   doc.setDrawColor(...palette.tableBorder);
   doc.setLineWidth(0.3);
@@ -1239,10 +1374,7 @@ export async function buildCertificatePdfDoc(
   const secCY = Number((vehTableY + vehTableH + 2.7 + savedSpace * 0.2).toFixed(2));
   const secCHdrH = 5.6;
 
-  doc.setFillColor(...palette.sectionFill);
-  doc.setDrawColor(...palette.tableBorder);
-  doc.setLineWidth(0.3);
-  doc.rect(contentX, secCY, contentW, secCHdrH, 'FD');
+  drawSectionHeaderBar(doc, contentX, secCY, contentW, secCHdrH, palette, isScrapRoute);
 
   doc.setFont('times', 'bold');
   doc.setFontSize(9.5);
@@ -1301,48 +1433,42 @@ export async function buildCertificatePdfDoc(
   const authBaseY = Number((secCY + 36.9 + extraTermStep * 3 + savedSpace * 0.25).toFixed(2));
 
   if (isScrapRoute) {
-    // Scrap Route Bottom Signature Section:
-    // PARIVAHAN SCRAPPERS / A Unit of Scrap Route (Verified) / Signature / Authorised Signatory / Digitally Signed Certificate
+    // Scrap Route Bottom Signature Section (Location 3 of 3):
+    // PARIVAHAN SCRAPPERS / A UNIT OF SCRAP ROUTE (VERIFIED) / Signature / Authorised Signatory
     doc.setFont('times', 'bold');
     doc.setFontSize(9.2);
     doc.setTextColor(...palette.primary);
     doc.text(COMPANY_HEADER_NAME, contentX, authBaseY + 2.2);
 
     doc.setFont('times', 'bold');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.3);
     doc.setTextColor(...palette.leafGreen);
-    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contentX, authBaseY + 5.3);
+    doc.text(SCRAP_ROUTE_UNIT_SUBTITLE, contentX, authBaseY + 5.3, { charSpace: 0.16 });
 
     // Existing Handwritten Blue Signature
-    drawBlueSignatureStroke(doc, 11.6, authBaseY + 7.6, palette);
+    drawBlueSignatureStroke(doc, 11.6, authBaseY + 7.2, palette);
 
     // Signature Rule & Authorised Signatory
     doc.setDrawColor(...palette.primary);
     doc.setLineWidth(0.32);
-    doc.line(contentX, authBaseY + 14.3, 58.0, authBaseY + 14.3);
+    doc.line(contentX, authBaseY + 14.0, 58.0, authBaseY + 14.0);
 
     doc.setFont('times', 'bold');
-    doc.setFontSize(8.6);
+    doc.setFontSize(8.7);
     doc.setTextColor(...palette.primary);
-    doc.text('Authorised Signatory', contentX, authBaseY + 17.6);
-
-    drawVerifiedCheckBadge(doc, contentX + 1.2, authBaseY + 20.1, 1.05, palette.leafGreen);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.0);
-    doc.setTextColor(...palette.leafGreen);
-    doc.text('Digitally Signed Certificate', contentX + 3.1, authBaseY + 20.9);
+    doc.text('Authorised Signatory', contentX, authBaseY + 17.4);
 
     // Middle: Vertical Divider + 3 Environmental Responsibility Badges
     doc.setDrawColor(...palette.subtleBorder);
     doc.setLineWidth(0.25);
-    doc.line(89.8, authBaseY + 2.8, 89.8, authBaseY + 19.4);
-    drawEcoBadges(doc, 95.0, 99.0, authBaseY + 5.3, palette);
+    doc.line(89.8, authBaseY + 1.8, 89.8, authBaseY + 17.8);
+    drawEcoBadges(doc, 95.0, 99.0, authBaseY + 4.1, palette);
 
     // Right: Green Message Panel
     const greenBoxX = 154.8;
     const greenBoxY = authBaseY;
     const greenBoxW = 46.2;
-    const greenBoxH = 21.6;
+    const greenBoxH = 19.6;
     const greenBoxCx = greenBoxX + greenBoxW / 2;
 
     doc.setFillColor(...palette.greenBoxFill);
@@ -1351,37 +1477,37 @@ export async function buildCertificatePdfDoc(
     doc.rect(greenBoxX, greenBoxY, greenBoxW, greenBoxH, 'FD');
 
     doc.setFont('times', 'bold');
-    doc.setFontSize(9.4);
+    doc.setFontSize(9.3);
     doc.setTextColor(...palette.greenBoxText);
-    doc.text('End-of-Life', greenBoxCx, greenBoxY + 8.1, { align: 'center' });
-    doc.text('Vehicles Deserve', greenBoxCx, greenBoxY + 12.0, { align: 'center' });
-    doc.text('a Better Future.', greenBoxCx, greenBoxY + 15.9, { align: 'center' });
+    doc.text('End-of-Life', greenBoxCx, greenBoxY + 7.2, { align: 'center' });
+    doc.text('Vehicles Deserve', greenBoxCx, greenBoxY + 11.0, { align: 'center' });
+    doc.text('a Better Future.', greenBoxCx, greenBoxY + 14.8, { align: 'center' });
 
     // =========================================================================
-    // 10B. BOTTOM DIGITAL VERIFICATION SECTION (SCRAP ROUTE ONLY)
+    // 10B. BOTTOM VERIFICATION STATEMENT BOX (SCRAP ROUTE ONLY)
     // =========================================================================
-    const verifyBoxY = 261.2;
-    const verifyBoxH = 20.1;
+    const verifyBoxY = 259.6;
+    const verifyBoxH = 21.6;
 
-    // Formal bordered container with navy border, subtle pale-green surface & emerald left accent bar
-    doc.setFillColor(243, 249, 246);
+    // Formal bordered container with crisp navy accent bar and subtle blue-grey tint
+    doc.setFillColor(244, 248, 252);
     doc.setDrawColor(...palette.tableBorder);
     doc.setLineWidth(0.35);
     doc.rect(contentX, verifyBoxY, contentW, verifyBoxH, 'FD');
 
-    doc.setFillColor(...palette.leafGreen);
-    doc.rect(contentX, verifyBoxY, 1.4, verifyBoxH, 'F');
+    doc.setFillColor(...palette.primary);
+    doc.rect(contentX, verifyBoxY, 1.5, verifyBoxH, 'F');
 
     // Right compact QR container using existing generated qrDataUrl
-    const miniQrBoxSize = 16.6;
-    const miniQrBoxX = contentRight - 1.8 - miniQrBoxSize;
+    const miniQrBoxSize = 17.4;
+    const miniQrBoxX = contentRight - 2.0 - miniQrBoxSize;
     const miniQrBoxY = verifyBoxY + (verifyBoxH - miniQrBoxSize) / 2;
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(...palette.subtleBorder);
     doc.setLineWidth(0.28);
     doc.roundedRect(miniQrBoxX, miniQrBoxY, miniQrBoxSize, miniQrBoxSize, 0.8, 0.8, 'FD');
 
-    const miniQrImgSize = 15.0;
+    const miniQrImgSize = 15.8;
     doc.addImage(
       qrDataUrl,
       'PNG',
@@ -1391,16 +1517,16 @@ export async function buildCertificatePdfDoc(
       miniQrImgSize
     );
 
-    const vLeftX = contentX + 3.6;
-    const vRightLimit = miniQrBoxX - 3.0;
+    const vLeftX = contentX + 3.8;
+    const vRightLimit = miniQrBoxX - 3.2;
     const vTextMaxW = vRightLimit - vLeftX;
 
-    // Heading row: Verified symbol + DIGITALLY SIGNED & ONLINE VERIFIABLE
-    drawVerifiedCheckBadge(doc, vLeftX + 1.35, verifyBoxY + 3.55, 1.35, palette.leafGreen);
+    // Heading row: Verified symbol + Digitally Signed & Online Verifiable Certificate
+    drawVerifiedCheckBadge(doc, vLeftX + 1.35, verifyBoxY + 3.8, 1.35, palette.leafGreen);
     doc.setFont('times', 'bold');
-    doc.setFontSize(8.6);
+    doc.setFontSize(9.0);
     doc.setTextColor(...palette.primary);
-    doc.text('DIGITALLY SIGNED & ONLINE VERIFIABLE', vLeftX + 3.9, verifyBoxY + 4.5);
+    doc.text('Digitally Signed & Online Verifiable Certificate', vLeftX + 3.9, verifyBoxY + 4.75);
 
     // Optional confirmed verification status — rendered ONLY when confirmed by existing /api/verify
     if (options?.verificationStatus?.confirmed === true) {
@@ -1409,36 +1535,34 @@ export async function buildCertificatePdfDoc(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(6.8);
       doc.setTextColor(...palette.leafGreen);
-      doc.text(`STATUS: ${confirmedLabel}`, vRightLimit, verifyBoxY + 4.4, { align: 'right' });
+      doc.text(`STATUS: ${confirmedLabel}`, vRightLimit, verifyBoxY + 4.65, { align: 'right' });
     }
 
-    // Description line
-    doc.setFont('times', 'normal');
-    doc.setFontSize(7.85);
+    // Supporting verification statement
     doc.setTextColor(...palette.inkBody);
     drawFittedSingleLine(
       doc,
-      'This certificate can be independently verified online using its unique QR code and Certificate Number.',
+      'This certificate is digitally issued and can be independently verified through its unique QR code and certificate number.',
       vLeftX,
-      verifyBoxY + 8.6,
+      verifyBoxY + 8.95,
       vTextMaxW,
       'times',
       'normal',
-      7.85,
+      7.95,
       6.8
     );
 
     // Subtle horizontal separator
-    doc.setDrawColor(...palette.greenBoxBorder);
+    doc.setDrawColor(...palette.tableBorder);
     doc.setLineWidth(0.22);
-    doc.line(vLeftX, verifyBoxY + 10.35, vRightLimit, verifyBoxY + 10.35);
+    doc.line(vLeftX, verifyBoxY + 10.95, vRightLimit, verifyBoxY + 10.95);
 
     // Unique Certificate Number row
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.2);
     doc.setTextColor(...palette.inkMuted);
     const certNoLabel = 'Certificate Number: ';
-    doc.text(certNoLabel, vLeftX, verifyBoxY + 13.8);
+    doc.text(certNoLabel, vLeftX, verifyBoxY + 14.6);
     const certNoLabelW = doc.getTextWidth(certNoLabel);
 
     doc.setTextColor(...palette.primary);
@@ -1446,7 +1570,7 @@ export async function buildCertificatePdfDoc(
       doc,
       cert.certificateNumber,
       vLeftX + certNoLabelW,
-      verifyBoxY + 13.8,
+      verifyBoxY + 14.6,
       vTextMaxW - certNoLabelW,
       'helvetica',
       'bold',
@@ -1459,7 +1583,7 @@ export async function buildCertificatePdfDoc(
     doc.setFontSize(7.2);
     doc.setTextColor(...palette.inkMuted);
     const verifyUrlLabel = 'Verification URL: ';
-    doc.text(verifyUrlLabel, vLeftX, verifyBoxY + 17.7);
+    doc.text(verifyUrlLabel, vLeftX, verifyBoxY + 18.6);
     const verifyUrlLabelW = doc.getTextWidth(verifyUrlLabel);
 
     doc.setTextColor(...palette.sectionText);
@@ -1467,7 +1591,7 @@ export async function buildCertificatePdfDoc(
       doc,
       verifyUrl,
       vLeftX + verifyUrlLabelW,
-      verifyBoxY + 17.7,
+      verifyBoxY + 18.6,
       vTextMaxW - verifyUrlLabelW,
       'helvetica',
       'normal',
@@ -1556,7 +1680,13 @@ export async function buildCertificatePdfDoc(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.1);
   doc.setTextColor(...palette.inkMuted);
-  doc.text('Computer Generated Certificate • Digitally Verified', 15.1, 287.2);
+  doc.text(
+    isScrapRoute
+      ? 'Computer Generated Certificate • Online Verifiable'
+      : 'Computer Generated Certificate • Digitally Verified',
+    15.1,
+    287.2
+  );
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.1);
