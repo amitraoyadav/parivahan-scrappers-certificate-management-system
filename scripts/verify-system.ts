@@ -2465,21 +2465,33 @@ async function runTwoBrandScrapRouteAndRememberMeTests(): Promise<void> {
     const psStream = extractPdfPageText(psPdf.doc as unknown as { internal: { pages: string[][] } });
     const psPlainText = extractPdfTjText(psStream);
     assert.ok(psPlainText.includes('PARIVAHAN SCRAPPERS'), 'Parivahan PDF must show PARIVAHAN SCRAPPERS');
-    assert.ok(psPlainText.includes('A UNIT OF SCRAP ROUTE'), 'Parivahan PDF bottom must show A UNIT OF SCRAP ROUTE');
+    assert.ok(
+      psPlainText.includes('A UNIT OF SCRAP ROUTE (VERIFIED)'),
+      'Parivahan PDF intro must show A UNIT OF SCRAP ROUTE (VERIFIED)'
+    );
     assert.ok(
       psPlainText.includes('https://parivahanscrappers.netlify.app/'),
       'Parivahan PDF must show https://parivahanscrappers.netlify.app/'
     );
     assert.ok(
       psPlainText.includes(
-        'This is to certify that the motor vehicle mentioned below has been received by PARIVAHAN SCRAPPERS for dismantling and environmentally sound recycling'
+        'This is to certify that the motor vehicle mentioned below has been received by PARIVAHAN SCRAPPERS (A UNIT OF SCRAP ROUTE (VERIFIED)) for dismantling and environmentally sound recycling'
       ),
-      'Parivahan PDF must preserve original intro wording'
+      'Parivahan PDF must match approved default intro wording'
+    );
+    assert.ok(
+      psPlainText.includes(`Reg. No. : ${String(psCert.scrappingRegNumber)}`),
+      'Parivahan PDF header must show dynamic Reg. No. matching scrappingRegNumber'
+    );
+    assert.ok(
+      psPlainText.includes('TO VERIFY THE AUTHENTICITY') &&
+        psPlainText.includes('LIFETIME SCAN & VERIFY'),
+      'Parivahan PDF QR panel must show approved verification labels'
     );
     assert.equal(
       psStream.includes('A Unit of Scrap Route (Verified)'),
       false,
-      'Parivahan PDF must NOT include Scrap Route verified subtitle'
+      'Parivahan PDF must NOT include Scrap Route title-case verified subtitle'
     );
     assert.equal(
       psStream.includes('DIGITALLY SIGNED & ONLINE VERIFIABLE'),
@@ -2632,28 +2644,25 @@ async function runTwoBrandScrapRouteAndRememberMeTests(): Promise<void> {
     const srStream = extractPdfPageText(srPdf.doc as unknown as { internal: { pages: string[][] } });
     const srPlainText = extractPdfTjText(srStream);
     assert.ok(srPlainText.includes('PARIVAHAN SCRAPPERS'), 'Scrap Route PDF must include PARIVAHAN SCRAPPERS');
-    const verifiedUnitMatches = srPlainText.match(/A Unit of Scrap Route \(Verified\)/g) || [];
-    assert.ok(
-      verifiedUnitMatches.length >= 2,
-      'Scrap Route PDF must display "A Unit of Scrap Route (Verified)" in both Top Header and Bottom Signature section'
+    const verifiedUnitMatches = srPlainText.match(/A UNIT OF SCRAP ROUTE \(VERIFIED\)/g) || [];
+    assert.equal(
+      verifiedUnitMatches.length,
+      3,
+      'Scrap Route PDF must display "A UNIT OF SCRAP ROUTE (VERIFIED)" in exactly 3 places (Top Header, Intro Paragraph, Bottom Signature)'
     );
     assert.ok(
       srPlainText.includes(
-        'This certificate is issued by PARIVAHAN SCRAPPERS, a verified unit of Scrap Route, confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.'
+        'This certificate is issued by PARIVAHAN SCRAPPERS, A UNIT OF SCRAP ROUTE (VERIFIED), confirming the receipt of the mentioned vehicle for responsible dismantling and environmentally sound recycling.'
       ),
       'Scrap Route PDF must display the exact updated issuer description'
     );
     assert.ok(
-      srPlainText.includes('Digitally Signed Certificate'),
-      'Scrap Route PDF bottom signature section must include Digitally Signed Certificate'
-    );
-    assert.ok(
-      srPlainText.includes('DIGITALLY SIGNED & ONLINE VERIFIABLE'),
+      srPlainText.includes('Digitally Signed & Online Verifiable Certificate'),
       'Scrap Route PDF must include Bottom Digital Verification heading'
     );
     assert.ok(
       srPlainText.includes(
-        'This certificate can be independently verified online using its unique QR code and Certificate Number.'
+        'This certificate is digitally issued and can be independently verified through its unique QR code and certificate number.'
       ),
       'Scrap Route PDF must include Bottom Digital Verification description'
     );
